@@ -1,0 +1,7 @@
+show_fps=off
+shadows=on
+blur=on
+smoke=full
+resolution=480x272
+picture=sharp
+screen=original

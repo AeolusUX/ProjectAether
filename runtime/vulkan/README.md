@@ -1,0 +1,91 @@
+# R36S Vulkan M6 — first-fight comparison
+
+This is an isolated development build. The test launcher chooses one of two ARM64 executables and their matching SDL libraries. GLES uses the current Aether working tree, including local edits on top of 5bfefe2. Vulkan uses the private Linux port of [upstream d552a18](https://github.com/DrummingBird1/gow-psp-recomp/tree/d552a180241cd3c8bbe06f200558b5cac9c1c6f5) with M4 GPU vertices and M5 direct targets. The different host, GE and scheduling code make GLES an end-to-end reference. Only compare switches within the same Vulkan binary for attribution.
+
+The Aether package, its launcher, installed assets and system graphics stack are unchanged. M6 does not add an in-game renderer menu or make Vulkan the shipping default. Keep the device directory, guest objects, archives and captures private.
+
+## GLES speedup matrix
+
+| GLES technique | Vulkan decision | Reason and implementation |
+| --- | --- | --- |
+| Hardware transform, lighting and skinning | Retained from M4 | Indexed draws use the SPIR-V vertex path and storage-buffer parameter rows. Unsupported primitives, through mode and incompatible transforms fall back to the existing decoder. |
+| Reuse transform and raster setup | Retained | `ge_setup_dirty` controls the static block in `rt_gesoft_hw.c`. Memory and palette changes can occur separately. |
+| Bone and carried attribute reuse | Adapted in M6 | `gpu_hw_submit` compares raw bones and missing UV/normal fallbacks bitwise. Repack when inputs change. A revision lets `append_hw` skip comparing and shifting identical rows within an upload. Size, target offsets and recording resets invalidate the shortcut. |
+| Cached draw state and short-strip batching | Adapted in M6 | `record_draw` first resolves current texture and target. An adjacent indexed command can extend when the full zero-initialized draw, cull, texture pointer, destination, origin and index range agree. Exclude RTT, stencil clears and anisotropy. Still append all indices and perform write and stencil tracking. |
+| Memory texture and CLUT cache | Retained upstream | Keep address, content, palette and page checks live. A GE setup hit alone cannot guarantee a valid texture. |
+| Direct render-target sampling | Retained from M5 | Separate source and destination use remapped UVs with bounds, filtering, MSAA and clear guards. Same-target feedback still snapshots. |
+| Split disjoint regions sharing one framebuffer | Deferred | Must prove non-overlap and preserve VRAM aliases and later reads. SDL GPU cannot safely sample the active attachment this way. |
+| Mapped GL arena and fences | Adapted using upstream SDL cycling | One staged copy pass feeds vertex, index and storage buffers. SDL handles cycling resources still in flight. No GL persistent mapping or extra per-frame waits. |
+| GL state shadowing and shader specialization | Partly adapted | Reuse immutable pipelines and sampler objects, bind geometry on changes, reject incompatible merges. GL uniform locations, program binaries and GL proxy calls are API-specific. |
+| Multitexture batches | Deferred | Requires new fragment bindings and a per-draw texture selector. Measure remaining texture breaks before adding a Mali shader switch. |
+| Lazy off-screen depth and stencil | Deferred | SDL attachment formats must match the pipeline. Need whole-pass depth/stencil use tracking, including later stencil reads. |
+| Early primitive grouping | Adapted in M6 | `rt_ge_runs.c` and `ge_hw_run` group up to 256 identical triangle, strip or fan words with contiguous vertices. Preserve each strip’s winding, counters, list budget and stall boundaries. Exclude indexed, morphed, through, VRAM textured, traced and unsupported draws. |
+| Asynchronous decode, GE worker and threaded present | Deferred | Guest memory lifetime and GE synchronization need separate validation. Aether's GL context proxy cannot be used for SDL GPU command recording. |
+| Reduced effects, smoke, frame skipping, forced clocks | Skipped | Would change fidelity, pacing or system state and confound the comparison. |
+| GL texture pack upload queue and compressed formats | Deferred | The first-fight baseline uses original textures. Verify sampling, mip and format support independently before changing replacement textures. |
+
+## Upstream patterns
+
+- Keep the SDL GPU implementation in [rt_gpu.c](https://github.com/DrummingBird1/gow-psp-recomp/blob/d552a180241cd3c8bbe06f200558b5cac9c1c6f5). Vulkan is selected by SDL. SDL owns descriptors, barriers, driver allocations and presentation.
+- Extend upstream adjacent-command merging. The verification path constructs the full original command for each predicted hit and requires the original merge to succeed. The optimized path extends only the final command, without holding a command pointer across an allocation.
+- Retain the existing pipeline keys, shader binding layout, ordered copies, upload cycling, resolve planning, stencil-to-alpha and readbacks. The new cache references only the current upload. No raw Vulkan descriptor pools, explicit ring, dynamic rendering or queue changes were introduced.
+- `GOW_M6_VERIFY=1` also rebuilds GE parameters from scratch and compares each reused storage block including viewport offsets. A mismatch aborts the run. Verification timing is excluded.
+
+
+## Build and select
+
+The four C files are modified copies of the corresponding upstream runtime files under GPL-3.0-or-later. See [license](../gles/LICENSE). Hardware parameters and GLSL draw on [Aether GLES](../gles/). This directory has no guest code, shaders compiled to binaries, driver blobs or game data.
+
+Use a Linux host with Bash, ARM64 GCC and G++, glslangValidator and spirv-val. Keep the pinned upstream source outside this repository. Populate its deps/libkirk and deps/libchdr/include. The environment variables below point to local inputs from the existing Chains of Olympus build. The SDL library must support SDL GPU Vulkan and KMSDRM on the proprietary G31 stack. Stock SDL builds that demand depthClamp or shaderClipDistance can fail on g29p1. Use the private SDL 3.4.16 build tested with those requirements disabled. This script does not build SDL or extract the ISO.
+
+```bash
+export UPSTREAM=/path/to/gow-psp-recomp
+export GUEST_HEADERS=/path/to/generated GUEST_OBJECTS=/path/to/arm64/gen
+export BUNDLE_LIB=/path/to/bundle/lib
+export SDL_INCLUDE=/path/to/SDL/include SDL_LIBRARY=/path/to/libSDL3.so.0.4.16
+bash runtime/vulkan/build-vulkan.sh build/compare
+```
+
+This rebuilds all runtime objects with the Vulkan replacements. Build GLES separately with [the normal cross-build](../../docker/arm64-build/build.sh). Stage its native-best as `gles/go` and its matching SDL as `gles/libSDL3.so.0` under the output directory. Supply your private `image.bin` alongside the replay and the matching US ISO in the location used by run-case.sh. Use a fresh temporary directory on the handheld. The runner needs an idle dArkOS frontend, passwordless service control and g29p1. It pauses EmulationStation, runs silently with dummy audio and isolated saves, then restarts the service. Each case has a 180-second timeout. Use new case names on repeat runs.
+
+```bash
+chmod +x vk/go gles/go
+export GOW_M3_PROFILE=1
+play() { bash run-case.sh "$1" "$2" 1260 --level-log --frames-at 1240,1255; }
+GOW_M6_REUSE=1 GOW_M6_STATE=1 GOW_M6_VERIFY=1 play vk shadow
+GOW_M6_REUSE=1 GOW_M6_STATE=1 play vk combined
+play vk base
+play gles reference
+BIFROST_FLIP_VBLANKS=auto play gles adaptive
+GOW_M6_REUSE=1 GOW_M6_STATE=1 GOW_M6_RUNS=1 play vk grouped
+GOW_M6_REUSE=1 GOW_M6_STATE=1 play vk single
+```
+
+M6 switches default off. The runner enables M4 hardware vertices and M5 direct target reads. Set `GOW_M4_HW_VERTEX=0` or `GOW_M5_DIRECT_TARGET=0` to disable those paths. Run the comparison scripts on the host after copying the case directories back. The checker expects shadow, combined, base and reference from one build.
+
+```bash
+python3 runtime/vulkan/check-replays.py build/evidence
+python3 runtime/vulkan/summarize.py 37000 41500 build/evidence/{base,combined,single,grouped,reference,adaptive}
+```
+
+## How to interpret pacing
+
+[The PPSSPP discussion](https://forums.ppsspp.org/showthread.php?tid=22159) describes limiting the game's internal rate with vblank waits. The shipping Aether launcher uses automatic pacing at 59.94 Hz. The isolated GLES reference forces two vblanks to match a nominal 30 FPS workload. The adaptive case restores the automatic cadence, including three vblanks for heavy scenes. The Vulkan runtime uses one virtual 30 Hz vblank. Compare guest time per host second as well as presented FPS. No guest patches were applied. The tests leave clocks alone, use full smoke and skip movies. They do not reproduce the launcher's GPU cap or audio stretch.
+
+## First encounter on R36S
+
+Silent 480×272 replay of UCUS98653, 1,260 frames, Mali-G31 g29p1 on dArkOS. Times below use 37.0–41.5 s of guest time at pi_beach_00, before capture readbacks. Speed divides the guest time advanced by the wall time spent on those same frames. Each row is one run. Temperatures and game state varied.
+
+| Build and case | FPS | Speed | GE ms | p95 / p99 host ms |
+| --- | ---: | ---: | ---: | ---: |
+| Cache trial, base | 9.38 | 31.6% | 61.72 | 150.25 / 167.88 |
+| Cache trial, combined | 9.42 | 31.4% | 55.19 | 145.07 / 147.15 |
+| Grouping trial, single | 9.94 | 33.6% | 56.17 | 137.69 / 151.33 |
+| Grouping trial, grouped | 11.06 | 36.8% | 45.69 | 128.59 / 141.85 |
+| Full rebuild, grouped | 11.01 | 37.4% | 45.51 | 127.20 / 167.98 |
+| GLES, fixed two vblanks | 21.06 | 70.2% | 39.99 | 75.34 / 79.21 |
+| GLES, automatic | 22.37 | 94.7% | 38.63 | 59.63 / 62.57 |
+
+The cache and grouping trials each use a separate same-binary pair. The first saved GE time without a clear FPS gain. In the second, grouping avoided 2,437,319 hardware submissions before command merging across the route. Fight FPS rose 11.3%. The full rebuild recompiled all 22 runtime objects and regenerated both shader headers. The two GLES cases used the same development binary with local changes outside this branch. In 40.0–41.5 s they reached 18.39 and 18.43 FPS respectively, but automatic pacing advanced game time at 97.7% versus 61.3% fixed. That short interval illustrates why FPS alone can mislead.
+
+The verification pass checked 3,985,765 predicted merges and 3,659,463 parameter hits with no mismatch. This checks the caches, not primitive grouping. The grouped and single attack tutorial captures differed by 6.57/255 mean absolute RGB at frame 1240, with 157 ms of guest-time skew. Pixel parity remains open. Test fixed guest-state captures, strip and fan boundaries and longer fights before enabling these switches by default. Vulkan still averages 35 passes and 24 snapshots per fight frame. Profile same-target feedback, off-screen attachment loads and CPU/GPU overlap next. No claim of sustained 30 FPS or audio parity.
