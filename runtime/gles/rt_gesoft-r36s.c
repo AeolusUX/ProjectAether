@@ -2321,6 +2321,43 @@ static uint32_t thin_smoke(const GpuDraw *d, uint32_t n) {
     return o;
 }
 
+/* The same for other clouds of puffs that lie many screens deep: of a draw, the first few stay and one in N of
+ * the others. BIFROST_THIN=hash:first:N,... (tests) instead of this list; 0: all of them stay. */
+static uint32_t thin_puffs(const GpuDraw *d, uint32_t n) {
+    static struct { uint32_t tex, first, one_in; } list[16] = {
+        { 0x10c7ce8du, 4, 4 },  /* the dust of the opening fights, up to 4 screens */
+        { 0x585990f2u, 4, 4 },  /* the dark smoke around the first boss, up to 27 */
+        { 0x5bb6cf34u, 4, 4 },  /* the dust and explosions after it, up to 19 */
+    };
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("BIFROST_THIN");
+        env = e != NULL;
+        if (e) {
+            memset(list, 0, sizeof(list));
+            for (int i = 0; i < 15 && sscanf(e, "%x:%u:%u", &list[i].tex, &list[i].first, &list[i].one_in) == 3 && (e = strchr(e, ',')); i++) e++;
+        }
+    }
+    if ((!env && !bifrost_smoke) || n < 12 || n % 6 || !d->blend || d->zwrite || !d->textured || d->tex_target || R.tw[0] != 64 || R.th[0] != 64) return n;
+    const uint32_t h = pack_hash(R.tptr[0], tex_bits[R.tfmt], R.tbufw[0], 64, 64);
+    int at = 0;
+    while (list[at].one_in && list[at].tex != h) at++;
+    if (!list[at].one_in || n <= list[at].first * 6) return n;
+    uint32_t o = list[at].first * 6;
+    for (uint32_t i = list[at].first; i < n / 6; i += list[at].one_in, o += 6) memmove(g_hidx + o, g_hidx + i * 6, 6 * sizeof(uint32_t));
+    return o;
+}
+/* BIFROST_HIDE=all, or the hashes BIFROST_BLENDLOG shows: those see-through draws are left out (tests: what they cost) */
+static int see_hidden(void) {
+    static const char *e;
+    static int known;
+    if (!known) { known = 1; e = getenv("BIFROST_HIDE"); }
+    if (!e) return 0;
+    if (!strcmp(e, "all")) return 1;
+    char h[16];
+    snprintf(h, sizeof(h), "%08x", pack_hash(R.tptr[0], tex_bits[R.tfmt], R.tbufw[0], R.tw[0], R.th[0]));
+    return strstr(e, h) != NULL;
+}
 /* BIFROST_BLENDLOG=FROM,TO: the see-through draws of those pictures: texture, vertices, screens covered */
 static void hw_blend_log(const GpuDraw *d, const VFmt *f, const uint8_t *first, uint32_t nv, uint32_t n, const float *P) {
     double area = 0;
@@ -2397,7 +2434,8 @@ static void gpu_hw_submit(const VFmt *f, const uint8_t *first, uint32_t nv, uint
     static int bl = -1, bl_a, bl_b;
     if (bl < 0) { const char *e = getenv("BIFROST_BLENDLOG"); bl = e && sscanf(e, "%d,%d", &bl_a, &bl_b) == 2; }
     if (bl && (int)g_flip >= bl_a && (int)g_flip <= bl_b && gd.blend && !gd.zwrite && gd.textured && !gd.tex_target && !f->wt) hw_blend_log(&gd, f, first, nv, n, P);
-    n = thin_smoke(&gd, n);
+    if (gd.blend && !gd.zwrite && gd.textured && !gd.tex_target && !f->wt && see_hidden()) return;
+    n = thin_puffs(&gd, thin_smoke(&gd, n));
     if (!n) return;
     GpuHwSrc src = { f, first };
     rt_gpu_draw_hw(&gd, cull, P, nvec, &src, nv, g_hidx, n);

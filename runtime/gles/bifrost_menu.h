@@ -1,6 +1,6 @@
 /* the settings menu over the paused game: rt_host.c fills it in, the window's thread (gl_proxy.c) draws it */
 #pragma once
-#define MENU_ROWS 12
+#define MENU_ROWS 9
 typedef struct {
     int open, rows, sel;
     char title[32], hint[80], battery[24], clock[8];

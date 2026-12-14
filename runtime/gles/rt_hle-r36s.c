@@ -177,11 +177,13 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
     /* BIFROST_FRAMESKIP=N: draw one frame in N+1 (as PPSSPP's frame skipping); the game runs
      * every frame. The frame shown now was drawn under the flag as it was before. */
     if (g_frameskip < 0) read_settings();
-    const int fskip = g_frameskip;
-    extern int bifrost_present_skip;
-    bifrost_present_skip = g_skip_cur && fskip;
+    extern int bifrost_present_skip, bifrost_fast_forward;
+    const int fskip = g_frameskip ? g_frameskip : bifrost_fast_forward ? 2 : 0;  /* fast forward draws one in 3 */
+    static int left_out;  /* the frame shown now was not drawn: the one before stays */
+    bifrost_present_skip = left_out;
     g_skip_cur = g_frames + 1 < rt_fast_forward ||
                       (fskip && g_frames > 300 && (g_frames + 1) % (uint64_t)(fskip + 1) != 0);  /* the next frame's drawing */
+    left_out = g_skip_cur && fskip;
     if (!bifrost_ge_threaded()) rt_ge_skip_draw = g_skip_cur;
     if (rt_fast_forward && g_frames + 1 == rt_fast_forward) rt_log("[display] fast-forward over: drawing from frame %u\n", rt_fast_forward);
     rt_frames_present(g_frames, k_now, A0, A1, A2);
@@ -235,6 +237,23 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
             if (bifrost_movie_pictures != m_seen) { m_seen = bifrost_movie_pictures; m_now = now; }
             const int movie = m_seen && now - m_now < 200000;
             if (movie) debt = 0;
+            /* A few frames a little late: the game runs up to 4% slower for that moment, which nobody sees and the
+             * sound follows, where longer frames would soon bring the steady 20 below. Scenes that are really
+             * too heavy use that up within a few frames. BIFROST_FORGIVE=percent; 0: never. */
+            static int64_t credit, pct = -1;
+            static uint64_t c_now;
+            static int steady;
+            if (pct < 0) { const char *e = getenv("BIFROST_FORGIVE"); pct = e ? atoi(e) : 4; }
+            credit += (int64_t)(now - c_now) * pct / 100;
+            c_now = now;
+            if (credit > 160000) credit = 160000;
+            if (!old && !steady && debt >= (int64_t)VBLANK_US / 2 && credit > 0) {
+                extern void bifrost_host_forgive(int64_t us);
+                const int64_t give = debt < credit ? debt : credit;
+                bifrost_host_forgive(give);
+                credit -= give;
+                debt -= give;
+            }
             if (old) nv = 2 + (debt >= (int64_t)VBLANK_US) + (debt >= 2 * (int64_t)VBLANK_US);
             else nv = 2 + (debt >= (int64_t)VBLANK_US / 2) + (debt >= (int64_t)VBLANK_US * 3 / 2);
             /* Scenes too heavy for 30 fps settle at a steady 20 (what the game itself keeps on a PSP in its big
@@ -243,7 +262,7 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
              * then fails again soon, the next try comes later. Within 6 s of a movie 8 such frames are enough:
              * the camera move after the intro has a second of heavy blur, and stayed at 20 fps for as long
              * again. (In fights that made the pace less steady.) BIFROST_PACE_MIX=1: the mix. */
-            static int mix = -1, steady, run, need = 24, since = 1000;
+            static int mix = -1, run, need = 24, since = 1000;
             static uint32_t lates;
             if (mix < 0) mix = old || getenv("BIFROST_PACE_MIX") != NULL;
             if (mix || movie) { steady = 0; lates = 0; }
@@ -261,6 +280,32 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
                 if (run >= (need == 24 && m_seen && now - m_now < 6000000 ? 8 : need)) { steady = 0; lates = 0; since = 0; }
             }
             if (steady && nv < 3) nv = 3;
+            if (bifrost_fast_forward && !movie) nv = 4;
+        }
+        {
+            /* BIFROST_FLIP_PLAN=perf.csv (tests): the frame lengths of that session, so that a replay of its input
+             * recording takes the same course however fast this handheld is */
+            static double *plan;
+            static uint64_t nplan;
+            static int known;
+            if (!known) {
+                known = 1;
+                const char *e = getenv("BIFROST_FLIP_PLAN");
+                FILE *pf = e ? fopen(e, "r") : NULL;
+                char line[512];
+                unsigned long long fr;
+                double ms;
+                while (pf && fgets(line, sizeof(line), pf))
+                    if (sscanf(line, "%llu,%lf", &fr, &ms) == 2 && fr < 1000000) {
+                        if (fr >= nplan) { plan = realloc(plan, (size_t)(fr + 1) * sizeof(*plan)); while (nplan <= fr) plan[nplan++] = 0; }
+                        plan[fr] = ms * 1000;
+                    }
+                if (pf) { fclose(pf); rt_log("[display] frame plan: %llu frames\n", (unsigned long long)nplan); }
+            }
+            if (plan && g_frames >= g_flip_from && g_frames + 2 < nplan) {
+                const double base = (double)(g_next_flip > now ? g_next_flip : now), d = (plan[g_frames + 2] - base) / VBLANK_US;
+                nv = plan[g_frames + 2] <= 0 ? 2 : d < 1.5 ? 1 : d > 4.5 ? 2 : (uint64_t)(d + 0.5);  /* longer: the game itself was busy */
+            }
         }
         g_next_flip = (g_next_flip > now ? g_next_flip : now) + nv * VBLANK_US - 10;
         if (wait > 1000) k_wait(WT_VBLANK, 0, wait);

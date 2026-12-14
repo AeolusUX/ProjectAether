@@ -632,8 +632,9 @@ static int confirm_quit(void) {
  * BIFROST_SETTINGS: a text file of name=value lines, read at the start; the menu changes it.
  * BIFROST_OSD=1 or 0 decides about the frame rate display whatever the file says (tests). Without a
  * settings file the game is as it was made: shadows on, the --controls buttons. */
-static int s_fps, s_shadows = 1, s_blur = 1, s_smoke, s_res, s_smooth, s_full, s_volume = 10, s_roll;
-enum { NBTN = 6 };
+static int s_fps, s_shadows = 1, s_blur = 1, s_glow = 1, s_smoke, s_res, s_smooth, s_full, s_volume = 10, s_roll, s_hd = 1;
+enum { NBTN = 7, B_FAST = 6 };  /* Cross to R of the game, and fast forward */
+static int normal_btn(int i) { return i == B_FAST ? 7 : i; }  /* r2 */
 static int s_btn[NBTN];
 static const char *const o_onoff[] = { "off", "on" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "1024x580", "1280x725" },
     *const o_volume[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
@@ -641,32 +642,36 @@ static const char *const o_onoff[] = { "off", "on" }, *const o_picture[] = { "sh
 static int g_btn_pad[10];  /* the gamepad button behind each o_btn: the face buttons are where --controls has Cross, Circle, Square, Triangle */
 static const struct { const char *name, *label, *about; int *value; const char *const *opt; int nopt; } k_settings[] = {
     { "show_fps", "Show FPS and game speed", "Frame rate and game speed at the top right of the screen: on or off", &s_fps, o_onoff, 2 },
-    { "shadows", "Shadows", "The shadows of characters on the ground: on or off", &s_shadows, o_onoff, 2 },
-    { "blur", "Blur", "The soft blur the game lays over its picture: on or off", &s_blur, o_onoff, 2 },
-    { "smoke", "Thick smoke", "thin: less of the thick smoke, where it slows the game down. full: all of it", &s_smoke, o_smoke, 2 },
-    { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
     { "picture", "Picture", "sharp, or smooth: softer pixel edges", &s_smooth, o_picture, 2 },
     { "screen", "Screen", "original: the PSP's shape, with black bars. full: fills the screen, a little stretched", &s_full, o_screen, 2 },
     { "volume", "Volume", "The game's volume: 0 to 100", &s_volume, o_volume, 11 },
     { "right_stick_roll", "Roll with the right stick", "Roll by pushing the right stick, as well as with L1 + R1 + left stick: on or off", &s_roll, o_onoff, 2 },
+    /* the Performance page */
+    { "hd_textures", "HD textures", "The texture pack in the textures folder, if there is one: on or off", &s_hd, o_onoff, 2 },
+    { "shadows", "Shadows", "The shadows of characters on the ground: on or off", &s_shadows, o_onoff, 2 },
+    { "blur", "Blur", "The soft blur the game lays over its picture: on or off", &s_blur, o_onoff, 2 },
+    { "glow", "Glow", "The soft golden glow around bright places: on or off. Off is faster and darker", &s_glow, o_onoff, 2 },
+    { "smoke", "Smoke and dust", "thin: less of the thick smoke and dust, where they slow the game down. full: all of it", &s_smoke, o_smoke, 2 },
+    { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
 #define BTN(i, n, l) { "button_" n, l, "The button for " l ": bottom, right, left, top, l1, r1, l2, r2, l3 or r3", &s_btn[i], o_btn, 10 }
-    BTN(0, "cross", "Cross"), BTN(1, "circle", "Circle"), BTN(2, "square", "Square"), BTN(3, "triangle", "Triangle"), BTN(4, "l", "L"), BTN(5, "r", "R"),
+    BTN(0, "cross", "Cross"), BTN(1, "circle", "Circle"), BTN(2, "square", "Square"), BTN(3, "triangle", "Triangle"), BTN(4, "l", "L"), BTN(5, "r", "R"), BTN(B_FAST, "fast_forward", "Fast forward"),
 };
-enum { NSET = sizeof(k_settings) / sizeof(k_settings[0]), NMAIN = NSET - NBTN };
+enum { NSET = sizeof(k_settings) / sizeof(k_settings[0]), NMAIN = NSET - NBTN, NPERF = 6, NTOP = NMAIN - NPERF };  /* the pages: up to NTOP, Performance up to NMAIN, Buttons */
 static int g_btn_set;  /* the buttons come from the settings */
 static void apply_settings(void) {
-    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_smoke;
+    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_smoke, bifrost_hd_on;
     void bifrost_set_volume(int percent);
     bifrost_osd_on = s_fps;
     bifrost_shadows = s_shadows;
     bifrost_smooth = s_smooth;
-    bifrost_fx_off = !s_blur;
+    bifrost_fx_off = !s_blur | !s_glow << 1;
     bifrost_smoke = s_smoke;
+    bifrost_hd_on = s_hd;
     bifrost_res_w = (const int[]){ 480, 640, 1024, 1280 }[s_res & 3];
     bifrost_full = s_full;
     bifrost_set_volume(s_volume * 10);
     g_o.no_stick_evade = !s_roll;
-    for (int i = 0; g_btn_set && i < NBTN; i++) { g_bind[4 + i].np = 1; g_bind[4 + i].p[0] = g_btn_pad[s_btn[i]]; }
+    for (int i = 0; g_btn_set && i < B_FAST; i++) { g_bind[4 + i].np = 1; g_bind[4 + i].p[0] = g_btn_pad[s_btn[i]]; }
 }
 /* which setting a line of the file is, its value in *v; -1: none */
 static int setting_line(const char *line, int *v) {
@@ -693,7 +698,7 @@ static void load_settings(void) {
     FILE *f = path ? fopen(path, "r") : NULL;
     for (int i = 0; i < 4; i++) g_btn_pad[i] = g_bind[4 + i].np ? g_bind[4 + i].p[0] : SDL_GAMEPAD_BUTTON_SOUTH + i;
     for (int i = 0; i < 6; i++) g_btn_pad[4 + i] = more[i];
-    for (int i = 0; i < NBTN; i++) s_btn[i] = i;
+    for (int i = 0; i < NBTN; i++) s_btn[i] = normal_btn(i);
     s_roll = !path && !g_o.no_stick_evade;
     if (path) { s_shadows = 0; s_smoke = 1; }
     if (f) {
@@ -785,20 +790,23 @@ static void battery_text(char *o, size_t n) {
 }
 
 /* The settings menu. The game and its sound stand still meanwhile: this runs on the game's own thread. */
-enum { P_MAIN, P_BUTTONS, P_QUIT };
+enum { P_MAIN, P_PERF, P_BUTTONS, P_QUIT };  /* NTOP + page - 1 is its row on the main page */
 static void menu_page(BifrostMenu *m, int page, int wait) {
     m->rows = 0;
 #define ROW(l, v) (snprintf(m->row[m->rows].label, sizeof(m->row[0].label), "%s", l), snprintf(m->row[m->rows].value, sizeof(m->row[0].value), "%s", v), m->rows++)
-    snprintf(m->title, sizeof(m->title), "%s", page == P_MAIN ? "Settings" : page == P_BUTTONS ? "Buttons" : "Quit the game?");
+    snprintf(m->title, sizeof(m->title), "%s", page == P_MAIN ? "Settings" : page == P_PERF ? "Performance" : page == P_BUTTONS ? "Buttons" : "Quit the game?");
     snprintf(m->hint, sizeof(m->hint), "%s", page == P_QUIT ? "Progress since your last save will be lost." : wait >= 0 ? "Press the new button. FN: cancel" :
-             page == P_BUTTONS ? "X: change     O: back" : "X or Left / Right: change     O: back to the game");
-    for (int i = page == P_MAIN ? 0 : page == P_BUTTONS ? NMAIN : NSET; i < (page == P_MAIN ? NMAIN : NSET); i++) {
+             page == P_BUTTONS ? "X: change     O: back" : page == P_PERF ? "X or Left / Right: change     O: back" : "X or Left / Right: change     O: back to the game");
+    extern int bifrost_hd_found;
+    for (int i = page == P_MAIN ? 0 : page == P_PERF ? NTOP : page == P_BUTTONS ? NMAIN : NSET; i < (page == P_MAIN ? NTOP : page == P_PERF ? NMAIN : NSET); i++) {
         char v[20];
         snprintf(v, sizeof(v), "%s%s", k_settings[i].opt[*k_settings[i].value], k_settings[i].opt == o_volume ? "%" : k_settings[i].opt != o_res ? "" : s_res ? " sharper" : " native");
         v[0] = (char)SDL_toupper(v[0]);
+        if (k_settings[i].value == &s_hd && !bifrost_hd_found) snprintf(v, sizeof(v), "No pack");
         ROW(k_settings[i].label, i - NMAIN == wait && wait >= 0 ? "..." : v);
     }
-    if (page == P_MAIN) { ROW("Buttons", ">"); ROW("Quit game", ">"); ROW("Back to the game", ""); }
+    if (page == P_PERF) ROW("Back", "");
+    if (page == P_MAIN) { ROW("Performance", ">"); ROW("Buttons", ">"); ROW("Quit game", ">"); ROW("Back to the game", ""); }
     if (page == P_BUTTONS) { ROW("Back to the normal buttons", ""); ROW("Back", ""); }
     if (page == P_QUIT) { ROW("Keep playing", ""); ROW("Quit", ""); }
     if (m->sel >= m->rows) m->sel = 0;
@@ -856,26 +864,27 @@ static void settings_menu(void) {
             if (move) { m.sel = (m.sel + move + m.rows) % m.rows; dirty = 1; }
             if (back) {
                 if (page == P_MAIN) m.open = 0;
-                else { m.sel = page == P_BUTTONS ? NMAIN : NMAIN + 1; page = P_MAIN; }
+                else { m.sel = NTOP + page - 1; page = P_MAIN; }
                 dirty = 1;
-            } else if (page == P_MAIN && m.sel < NMAIN && (yes || side)) {
-                int *v = k_settings[m.sel].value, n = k_settings[m.sel].nopt;
+            } else if ((yes || side) && ((page == P_MAIN && m.sel < NTOP) || (page == P_PERF && m.sel < NPERF))) {
+                const int at = m.sel + (page == P_PERF ? NTOP : 0);
+                int *v = k_settings[at].value, n = k_settings[at].nopt;
                 int to = *v + (side ? side : 1);
                 if (side && n > 2) to = to < 0 ? 0 : to >= n ? n - 1 : to;  /* a scale ends; the rest goes round */
                 *v = (to + n) % n;
-                changed |= 1u << m.sel;
+                changed |= 1u << at;
                 apply_settings();
                 dirty = 1;
             } else if (yes) {
                 dirty = 1;
                 if (page == P_MAIN) {
-                    if (m.sel == NMAIN) { page = P_BUTTONS; m.sel = 0; }
-                    else if (m.sel == NMAIN + 1) { page = P_QUIT; m.sel = 0; }
+                    if (m.sel < NTOP + 3) { page = m.sel - NTOP + 1; m.sel = 0; }
                     else m.open = 0;
-                } else if (page == P_BUTTONS) {
+                } else if (page == P_PERF) { page = P_MAIN; m.sel = NTOP; }
+                else if (page == P_BUTTONS) {
                     if (m.sel < NBTN) wait = m.sel;
-                    else if (m.sel == NBTN) { for (int i = 0; i < NBTN; i++) changed |= menu_bind(i, i); apply_settings(); }
-                    else { page = P_MAIN; m.sel = NMAIN; }
+                    else if (m.sel == NBTN) { for (int i = 0; i < NBTN; i++) changed |= menu_bind(i, normal_btn(i)); apply_settings(); }
+                    else { page = P_MAIN; m.sel = NTOP + 1; }
                 } else if (m.sel == 1) { printf("[host] quit from the menu\n"); g_quit = 1; }
                 else m.open = 0;
             }
@@ -1060,8 +1069,10 @@ void rt_host_shutdown(void) {
 }
 
 /* PSP framebuffer -> texture. 8888 is uploaded directly (red in the low byte = XBGR8888). */
+static void fast_forward(uint64_t frame);
 int rt_host_present(uint64_t frame, uint32_t addr, uint32_t stride, uint32_t format) {
     g_last_frame = frame;
+    fast_forward(frame);
     if (rt_gpu_active()) {
         uint64_t t0 = rt_frames_host_us();
         rt_gpu_present(addr, stride, format);
@@ -1131,6 +1142,24 @@ int64_t bifrost_host_late_us(uint64_t now_virt) {
     return g_anchored ? (int64_t)now_us() - (int64_t)(g_wall0 + (now_virt - g_virt0)) : 0;
 }
 
+/* Fast forward: while its button (R2) is held, unless a button of the game is on it too. L2 + R2 open the menu.
+ * The game then computes a frame each 4 vblanks and draws one in 3 (rt_hle), and does not wait until it is 3 times
+ * as fast as normal; the sound is played faster, and skips. */
+int bifrost_fast_forward;
+static void fast_forward(uint64_t frame) {
+    static int ta = -1, tb;  /* BIFROST_FF=from,to: as if it were held then (tests) */
+    if (ta < 0) { const char *e = getenv("BIFROST_FF"); if (!e || sscanf(e, "%d,%d", &ta, &tb) != 2) ta = tb = 0; }
+    const int btn = g_btn_pad[s_btn[B_FAST]];
+    int on = (int)frame >= ta && (int)frame < tb, taken = 0;
+    for (int i = 0; i < NBIND; i++) for (int k = 0; k < g_bind[i].np; k++) taken |= g_bind[i].p[k] == btn;
+    for (int i = 0; i < 8 && !taken; i++) if (g_pads[i]) on |= pad_down(g_pads[i], btn) && !(pad_down(g_pads[i], PAD_LT) && pad_down(g_pads[i], PAD_RT));
+    if (on != bifrost_fast_forward) printf("[host] fast forward %s at frame %llu\n", on ? "on" : "off", (unsigned long long)frame);
+    bifrost_fast_forward = on;
+}
+
+/* that much of it is not caught up: the game ran slower for a moment */
+void bifrost_host_forgive(int64_t us) { g_wall0 += us; }
+
 int rt_host_idle(uint64_t now_virt, uint64_t next_virt) {
     if (!g_win) { replay_skips(now_virt, next_virt); return 0; }
     /* every thread waits until next_virt, so nothing can still be queued before it: hand that
@@ -1139,6 +1168,17 @@ int rt_host_idle(uint64_t now_virt, uint64_t next_virt) {
     uint64_t wall = now_us();
     if (!g_anchored) { g_wall0 = wall; g_virt0 = now_virt; g_anchored = 1; }
     int64_t ahead = (int64_t)(g_wall0 + (next_virt - g_virt0)) - (int64_t)wall;
+    static int rush = -1;  /* BIFROST_RUSH=1 (tests): no waiting, as fast as it goes */
+    if (rush < 0) rush = getenv("BIFROST_RUSH") != NULL;
+    if (rush && ahead > 0) { g_wall0 -= ahead; ahead = 0; }
+    static uint64_t ff_wall, ff_virt;  /* fast forward: three times as fast at most, from here */
+    if (!bifrost_fast_forward) ff_wall = 0;
+    else if (ahead > 0) {
+        if (!ff_wall || ff_wall + (next_virt - ff_virt) / 3 + 50000 < wall) { ff_wall = wall; ff_virt = next_virt; }
+        const int64_t rest = (int64_t)(ff_wall + (next_virt - ff_virt) / 3) - (int64_t)wall, left = rest > 0 ? rest < ahead ? rest : ahead : 0;
+        g_wall0 -= ahead - left;
+        ahead = left;
+    }
     if (ahead > 0) {
         /* keep the window responsive during long waits */
         while (ahead > 0 && !g_quit) {

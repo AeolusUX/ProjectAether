@@ -1462,6 +1462,8 @@ static GLuint snapshot(int ti, int x, int y, int w, int h) {
  * is there from its first picture on. The others (a pack as it is, or the first seconds) start as the game's own,
  * and the pack's takes over when the thread has read it, so the game never waits for the card. */
 int bifrost_hd_found;          /* there is a pack */
+volatile int bifrost_hd_on = 1;  /* the setting: the pack's textures are shown */
+static int hd_on = 1;          /* for this picture */
 uint32_t bifrost_pack_name;    /* of the texture uploaded next */
 typedef struct { uint32_t name, kind; uint16_t w, h; uint32_t size; uint64_t off; } HdTex;  /* kind: 1 no alpha, 2 alpha; its number of levels << 8 */
 static HdTex *hd_dir;
@@ -1727,6 +1729,7 @@ static void hd_now(int at) {
 }
 /* those not drawn for a while go when there are many: they are soon back */
 static void hd_evict(void) {
+    if (hd_on != bifrost_hd_on) { hd_on = bifrost_hd_on; g_state_epoch++; }
     if (!bifrost_hd_found || g_frame % 120 || hd_bytes < (size_t)96 << 20) return;
     for (uint32_t i = 0; i < hd_n; i++) {
         HdGl *g = &hd_gl[i];
@@ -1811,7 +1814,7 @@ void rt_gpu_texture_upload(uint64_t key, int w, int h, int levels, const uint32_
     }
     e->key = key;
     e->hd = hd_find(bifrost_pack_name);
-    if (e->hd) hd_now(e->hd - 1);
+    if (e->hd && hd_on) hd_now(e->hd - 1);
     e->w = w;
     e->h = h;
     e->levels = nl;
@@ -2229,7 +2232,7 @@ static int build_state(const GpuDraw *d, const GpuVertex *v, DrawState *sp, int 
             TexEntry *e = tex_slot(d->tex_key | 1);
             if (e->key) {
                 s.tex = e->tex; e->used = g_frame; levels = e->levels;
-                if (e->hd) {
+                if (e->hd && hd_on) {
                     HdGl *g = &hd_gl[e->hd - 1];
                     if (!g->tex) hd_now(e->hd - 1);
                     if (g->tex) { s.tex = g->tex; hd = g->levels; g->used = g_frame; }

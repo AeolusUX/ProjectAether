@@ -10,8 +10,14 @@ shadows=off
 # The soft blur the game lays over its picture: on or off
 blur=on
 
-# thin: less of the thick smoke, where it slows the game down. full: all of it
+# The soft golden glow around bright places: on or off. Off is faster, and the picture is darker
+glow=on
+
+# thin: less of the thick smoke and dust, where they slow the game down. full: all of it
 smoke=thin
+
+# The texture pack in the textures folder, if there is one: on or off
+hd_textures=on
 
 # 480x272: the PSP's own. 640x363: sharper, but slower
 # 1024x580 or 1280x725: smoother edges too, but much slower
@@ -36,3 +42,4 @@ button_square=left
 button_triangle=top
 button_l=l1
 button_r=r1
+button_fast_forward=r2

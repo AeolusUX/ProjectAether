@@ -46,7 +46,7 @@ The game itself runs at about 97 to 100% of its normal speed. When a scene is to
 - Installing from an ISO on the first launch, with a progress screen
 - Sound that stretches instead of crackling when a scene runs slow
 - An optional on-screen frame rate and game speed display
-- A [settings menu](#settings) in the game, with the buttons, volume, shadows, blur, smoke and resolution
+- A [settings menu](#settings) in the game, with the buttons, volume, shadows, blur, glow, smoke and resolution
 - Four resolutions, from the PSP's 480x272 up to 1280x725, all in the PSP's shape
 - [HD texture packs](#hd-textures-optional) made for PPSSPP, from a folder next to the game
 
@@ -67,6 +67,7 @@ The buttons follow the PlayStation layout by position, whatever letters are prin
 | Bottom, right, left, top | Cross, Circle, Square, Triangle |
 | L1, R1 | L, R |
 | L1 + R1 + left stick | Roll |
+| Hold R2 | Fast forward |
 | **FN**, or **L2 + R2** together | Open or close the settings menu |
 | **Select + Start** | Close the game |
 
@@ -85,12 +86,14 @@ Press **FN**, or **L2 + R2** together, in the game to open the settings menu. It
 | `show_fps` | `on`, `off` | `off` | Shows the frame rate and game speed at the top right of the screen |
 | `shadows` | `on`, `off` | `off` | Draws the characters' shadows on the ground |
 | `blur` | `on`, `off` | `on` | The soft blur the game lays over its picture |
-| `smoke` | `full`, `thin` | `thin` | Thin draws less of the thick smoke after the intro, which slows the game down |
+| `glow` | `on`, `off` | `on` | The soft golden glow the game lays over bright places. Off is faster, and the picture is darker |
+| `hd_textures` | `on`, `off` | `on` | Shows the texture pack in the textures folder, if there is one |
+| `smoke` | `full`, `thin` | `thin` | Thin draws less of the thick smoke and dust in some scenes, where they slow the game down |
 | `resolution` | `480x272`, `640x363`, `1024x580`, `1280x725` | `480x272` | 640x363 draws the game sharper, but slower. 1024x580 and 1280x725 are for handhelds with a larger screen and a faster graphics chip. On the R36S they are too slow to play |
 | `picture` | `sharp`, `smooth` | `sharp` | Smooth softens the pixel edges |
 | `screen` | `original`, `full` | `original` | Original keeps the PSP's shape, with black bars. Full fills the screen and stretches the picture a little |
 | `volume` | `0` to `100` | `100` | The game's volume |
-| `button_cross`, `button_circle`, `button_square`, `button_triangle`, `button_l`, `button_r` | `bottom`, `right`, `left`, `top`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3` | PlayStation layout | Which button of the handheld does what |
+| `button_cross`, `button_circle`, `button_square`, `button_triangle`, `button_l`, `button_r`, `button_fast_forward` | `bottom`, `right`, `left`, `top`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3` | PlayStation layout | Which button of the handheld does what |
 | `right_stick_roll` | `on`, `off` | `off` | Rolls when you push the right stick, as well as with L1 + R1 + left stick |
 
 ### HD textures (optional)
