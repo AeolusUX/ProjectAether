@@ -121,10 +121,34 @@ typedef struct {
     float zc_rows, zc_val;
     uint64_t mem_hash;
     int stencil_dirty;
+    int sval_n;                /* the values its stencil can hold besides 0; -1: any */
+    uint8_t sval[7];
+    int has_ds;                /* its depth and stencil buffer is attached: from the first draw that needs one */
+    GLuint fbo_c;              /* the same picture without that buffer, for passes that use neither (made when needed) */
+    uint8_t pass_ds[32];       /* of each pass into it in a frame: 1 when a draw in it needed depth after all */
+    uint64_t pass_frame; int pass;
+    struct { int on, x0, y0, x1, y1, st; uint32_t c; } fill;  /* a clear not done yet (st: the stencil and alpha it leaves; -1: as they are): see fill_now */
 } Target;
+/* tests: BIFROST_OLD=1 all alpha copies, 2 depth buffers everywhere, 4 clears at once, 8 pack textures only from the thread,
+ * 16 depth loaded in passes that do not use it */
+static int old_way(int bit) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("BIFROST_OLD"); v = e ? atoi(e) : 0; }
+    return v & bit;
+}
+static uint64_t gpu_frame_now(void);
+static int pass_log(void);
+/* BIFROST_PASSLOG=from,to: each switch of picture and each alpha copy in those frames */
+static int pass_log(void) {
+    static int on = -1, a, b;
+    if (on < 0) { const char *e = getenv("BIFROST_PASSLOG"); on = e && sscanf(e, "%d,%d", &a, &b) == 2; }
+    if (!on) return 0;
+    const int f = (int)gpu_frame_now();
+    return f >= a && f <= b;
+}
 float bifrost_lodslope;  /* GE_CMD_TEXLODSLOPE of the draw, set by rt_gesoft's gpu_setup */
 static void hd_open(void);
-typedef struct { uint64_t key; GLuint tex; int w, h, levels; uint64_t used; int hd, hd_asked, hd_levels; GLuint hd_tex; } TexEntry;  /* hd: 1 + its place in the texture pack; 0: not in it */
+typedef struct { uint64_t key; GLuint tex; int w, h, levels; uint64_t used; int hd; } TexEntry;  /* hd: 1 + its place in the texture pack; 0: not in it */
 typedef struct { GLuint tex, fbo; int w, h, busy, target, x, y; uint32_t version; uint64_t used; } Snap;
 typedef struct { uint32_t key; GLuint s; } Samp;
 
@@ -1033,7 +1057,9 @@ static void blit_scaled(GLuint fbo, int fx, int fy, const Target *t, int x, int 
     else glBlitFramebuffer(fx, fy, fx + w, fy + h, o[0], o[1], o[0] + o[2], o[1] + o[3], GL_COLOR_BUFFER_BIT, GL_LINEAR);
     bind_fb(0);
 }
-static void upload_target(const Target *t, int x, int y, int w, int h, uint32_t addr, uint32_t pitch, int fmt) {
+static void fill_now(Target *u);
+static void upload_target(Target *t, int x, int y, int w, int h, uint32_t addr, uint32_t pitch, int fmt) {
+    fill_now(t);
     if (t->k == 1.0f) { upload_rect(t->tex, x, y, w, h, addr, pitch, fmt); return; }
     flush();
     one_to_one();
@@ -1052,6 +1078,7 @@ static void target_size(Target *t) {
     t->pw = (int)lroundf((float)t->w * t->k);
     t->ph = (int)lroundf((float)t->h * t->k);
 }
+static void need_depth(Target *t);
 static int target_storage(Target *t) {
     glGenTextures(1, &t->tex);
     glBindTexture(GL_TEXTURE_2D, t->tex);
@@ -1062,7 +1089,6 @@ static int target_storage(Target *t) {
     glGenFramebuffers(1, &t->fbo);
     bind_fb(t->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->ds);
     GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (st != GL_FRAMEBUFFER_COMPLETE) {
         fprintf(stderr, "[gpu] render target %08X (%dx%d): framebuffer status 0x%04X\n", t->addr, t->pw, t->ph, st);
@@ -1071,6 +1097,17 @@ static int target_storage(Target *t) {
         glDeleteTextures(1, &t->tex);
         return 0;
     }
+    t->has_ds = 0;
+    t->fbo_c = 0;
+    if (old_way(2)) need_depth(t);
+    return 1;
+}
+/* Most off-screen pictures never use depth or stencil, and the chip would load and store both at every switch */
+static void need_depth(Target *t) {
+    if (t->has_ds) return;
+    t->has_ds = 1;
+    bind_fb(t->fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->ds);
     /* depth 0 and stencil 0, as the SDL GPU renderer clears a new depth-stencil buffer */
     glDisable(GL_SCISSOR_TEST);
     glDepthMask(GL_TRUE);
@@ -1078,7 +1115,6 @@ static int target_storage(Target *t) {
     glClearDepthf(0.0f);
     glClearStencil(0);
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    return 1;
 }
 /* After a picture: the resolution setting may have changed. The targets it is about get new storage, with
  * the picture they hold. The window's thread may still be showing the old one: it goes a few frames later. */
@@ -1108,6 +1144,7 @@ static void follow_resolution(void) {
         glBlitFramebuffer(0, 0, a[2], a[3], 0, 0, b[2], b[3], GL_COLOR_BUFFER_BIT, GL_LINEAR);
         bind_fb(0);
         glDeleteFramebuffers(1, &o.fbo); g_bound_fbo = -1;
+        if (o.fbo_c) glDeleteFramebuffers(1, &o.fbo_c);
         glDeleteRenderbuffers(1, &o.ds);
         old[n_old].tex = o.tex; old[n_old++].frame = g_frame;
         t->ux1 = imin(t->ux1, t->w); t->uy1 = imin(t->uy1, t->h);
@@ -1206,10 +1243,59 @@ int rt_gpu_texture_is_target(uint32_t addr, uint32_t pitch, int bpp) {
     return g_on && target_for_texture(addr, pitch, bpp, &x, &y) >= 0;
 }
 
+static uint64_t gpu_frame_now(void) { return g_frame; }
 /* --- immediate GL helpers ------------------------------------------------------------ */
 static void bind_target(const Target *t) {
+    if (pass_log() && g_bound_fbo != (GLint)t->fbo) printf("[pass] %llu draw %06X/%d %dx%d ds%d\n", (unsigned long long)g_frame, t->addr & 0xFFFFFF, t->bpp, t->w, t->h, t->has_ds);
     bind_fb(t->fbo);
     set_vp(0, 0, t->pw, t->ph);
+}
+/* For a draw, which may need no depth or stencil: then the chip is spared loading and storing them. A pass in
+ * which a later draw does need them would be split in two, so those are remembered from the frame before. */
+static void bind_pass(Target *t, int ds) {
+    const int in = g_bound_fbo == (GLint)t->fbo || (t->fbo_c && g_bound_fbo == (GLint)t->fbo_c);
+    if (t->pass_frame != g_frame) { t->pass_frame = g_frame; t->pass = -1; }
+    if (!in || t->pass < 0) t->pass++;
+    uint8_t *was = &t->pass_ds[t->pass & 31];
+    if (ds && !*was) *was = 1;
+    if (!t->has_ds || ds || *was || old_way(16)) { if (!(in && !ds)) bind_target(t); else set_vp(0, 0, t->pw, t->ph); return; }
+    if (in) { set_vp(0, 0, t->pw, t->ph); return; }
+    if (!t->fbo_c) {
+        glGenFramebuffers(1, &t->fbo_c);
+        bind_fb(t->fbo_c);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
+    }
+    if (pass_log()) printf("[pass] %llu draw %06X/%d %dx%d no depth\n", (unsigned long long)g_frame, t->addr & 0xFFFFFF, t->bpp, t->w, t->h);
+    bind_fb(t->fbo_c);
+    set_vp(0, 0, t->pw, t->ph);
+}
+/* A clear of another picture than the one being drawn waits until that one is used: done at once, it makes the
+ * chip put away the picture it is drawing and take it out again */
+static void fill_now(Target *u) {
+    if (!u->fill.on) return;
+    flush();
+    u->fill.on = 0;
+    const uint32_t c = u->fill.c;
+    const int st = u->fill.st;
+    if (st > 0) need_depth(u);
+    bind_pass(u, st >= 0 && u->has_ds);
+    glEnable(GL_SCISSOR_TEST);
+    scissor(u, u->fill.x0, u->fill.y0, u->fill.x1 - u->fill.x0, u->fill.y1 - u->fill.y0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, st >= 0 ? GL_TRUE : GL_FALSE);
+    glClearColor((c & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f, st > 0 ? (float)st / 255.0f : 0.0f);
+    if (st >= 0 && u->has_ds) { glStencilMask(0xFF); glClearStencil(st); }
+    glClear(GL_COLOR_BUFFER_BIT | (st >= 0 && u->has_ds ? GL_STENCIL_BUFFER_BIT : 0));
+}
+static void fill_later(Target *u, int x0, int y0, int x1, int y1, uint32_t c, int st) {
+    if (u->fill.on && u->fill.c == c && u->fill.st == st && x0 <= u->fill.x0 && x1 >= u->fill.x1 && y0 <= u->fill.y1 && y1 >= u->fill.y0) {
+        /* the game clears in strips: they grow into one */
+        if (x0 == u->fill.x0 && x1 == u->fill.x1) { y0 = imin(y0, u->fill.y0); y1 = imax(y1, u->fill.y1); u->fill.on = 0; }
+        else if (y0 <= u->fill.y0 && y1 >= u->fill.y1) u->fill.on = 0;
+    } else if (u->fill.on && (st >= 0 || u->fill.st < 0) && x0 <= u->fill.x0 && x1 >= u->fill.x1 && y0 <= u->fill.y0 && y1 >= u->fill.y1) u->fill.on = 0;
+    fill_now(u);
+    u->fill.on = 1; u->fill.x0 = x0; u->fill.y0 = y0; u->fill.x1 = x1; u->fill.y1 = y1; u->fill.c = c; u->fill.st = st;
+    g_state_epoch++;  /* a draw into it must come by fill_now again */
+    if (old_way(4)) fill_now(u);
 }
 
 /* a quad over [x0, x1) x [y0, y1) of target t in one colour (shader clear mode), with the GL
@@ -1234,6 +1320,21 @@ static void quad(const Target *t, int x0, int y0, int x1, int y1, uint32_t rgba)
 /* The PSP keeps the stencil in the alpha channel of the colour buffer, GLES in the stencil
  * buffer. Before a target is read its alpha gets the stencil: zeroed, then each stencil bit adds
  * its value where the bit is set. */
+/* a draw that can change the stencil: which values it can leave */
+static void note_stencil(Target *t, const DrawState *s) {
+    t->stencil_dirty = 1;
+    const GLenum op[3] = { s->sfail, s->szfail, s->szpass };
+    int replace = 0;
+    if (t->sval_n < 0) return;
+    for (int i = 0; i < 3; i++) {
+        if (op[i] == GL_KEEP || op[i] == GL_ZERO) continue;
+        if (op[i] == GL_REPLACE) replace = 1; else { t->sval_n = -1; return; }
+    }
+    if (s->swmask != 0xFF) { t->sval_n = -1; return; }  /* it mixes with what was there */
+    if (!replace || !s->sref) return;
+    for (int i = 0; i < t->sval_n; i++) if (t->sval[i] == s->sref) return;
+    if (t->sval_n == 7) t->sval_n = -1; else t->sval[t->sval_n++] = (uint8_t)s->sref;
+}
 static void resolve_impl(int ti) {
     Target *t = &g_targets[ti];
     if (!t->stencil_dirty) return;
@@ -1254,7 +1355,11 @@ static void resolve_impl(int ti) {
     glEnable(GL_BLEND);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
     glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ONE);
-    for (int b = 0; b < 8; b++) {
+    if (pass_log()) printf("[pass] %llu alpha copy %06X values %d: %02X %02X %02X %02X area %d,%d-%d,%d\n", (unsigned long long)g_frame, t->addr & 0xFFFFFF, t->sval_n, t->sval[0], t->sval[1], t->sval[2], t->sval[3], t->ux0, t->uy0, t->ux1, t->uy1);
+    if (t->sval_n >= 0 && !old_way(1)) for (int i = 0; i < t->sval_n; i++) {
+        glStencilFunc(GL_EQUAL, t->sval[i], 0xFF);
+        quad(t, t->ux0, t->uy0, t->ux1, t->uy1, (uint32_t)t->sval[i] << 24);
+    } else for (int b = 0; b < 8; b++) {
         glStencilFunc(GL_NOTEQUAL, 0, 1u << b);
         quad(t, t->ux0, t->uy0, t->ux1, t->uy1, (uint32_t)(1u << b) << 24);
     }
@@ -1262,7 +1367,7 @@ static void resolve_impl(int ti) {
     g_st.resolves++;
     check_gl("stencil-to-alpha");
 }
-static void resolve(int ti) { uint64_t t0 = tns(); resolve_impl(ti); g_st.resolve_ns += tns() - t0; }
+static void resolve(int ti) { uint64_t t0 = tns(); fill_now(&g_targets[ti]); resolve_impl(ti); g_st.resolve_ns += tns() - t0; }
 
 static void copy_impl(GLuint src_fbo_tex, int src_is_fbo, int sx, int sy, GLuint dst_tex, int dx, int dy, int w, int h) {
     if (w <= 0 || h <= 0) return;
@@ -1352,13 +1457,19 @@ static GLuint snapshot(int ti, int x, int y, int w, int h) {
  *   a .aether file, made from a PPSSPP texture pack by tools/hdpack (loads faster): a table of the pack's names
  *   (pack_hash, rt_gesoft) sorted by name, then ETC2 textures with all their levels; or
  *   the pack as it is: textures.ini and its .dds (DXT5) or .png files, also inside a folder UCUS98653.
- * A texture starts as the game's own; when it
- * is drawn and the pack has it, a thread reads the larger one and it takes over a few frames later, so the
- * game never waits for the card. */
+ * The pack's textures stay loaded by their place in the pack, for all the game's textures of that name. A thread
+ * first reads a .aether file through once, so the system keeps it in memory; a texture from the part read so far
+ * is there from its first picture on. The others (a pack as it is, or the first seconds) start as the game's own,
+ * and the pack's takes over when the thread has read it, so the game never waits for the card. */
 int bifrost_hd_found;          /* there is a pack */
 uint32_t bifrost_pack_name;    /* of the texture uploaded next */
 typedef struct { uint32_t name, kind; uint16_t w, h; uint32_t size; uint64_t off; } HdTex;  /* kind: 1 no alpha, 2 alpha; its number of levels << 8 */
 static HdTex *hd_dir;
+typedef struct { GLuint tex; int levels, asked; uint32_t bytes; uint64_t used; } HdGl;
+static HdGl *hd_gl;            /* of each, what is loaded */
+static uint64_t hd_warm;       /* the file is in the system's memory up to here */
+static size_t hd_bytes;
+static unsigned long long hd_late;  /* drawn as the game's own first */
 static uint32_t hd_n;
 static int hd_fd = -1;
 #define HD_Q 256
@@ -1477,9 +1588,19 @@ static void hd_read_packed(struct HdJob *j) {
 }
 static void *hd_thread(void *u) {
     (void)u;
+    enum { STEP = 1 << 20 };
+    char *buf = hd_file ? NULL : malloc(STEP);
+    uint64_t at = 0;
     for (;;) {
         pthread_mutex_lock(&hd_m);
-        while (hd_read == hd_in) pthread_cond_wait(&hd_c, &hd_m);
+        while (hd_read == hd_in) {
+            if (!buf) { pthread_cond_wait(&hd_c, &hd_m); continue; }
+            pthread_mutex_unlock(&hd_m);  /* nothing asked for: on through the file */
+            const ssize_t r = pread(hd_fd, buf, STEP, (off_t)at);
+            if (r > 0) { at += (uint64_t)r; __atomic_store_n(&hd_warm, at, __ATOMIC_RELEASE); }
+            else { free(buf); buf = NULL; printf("[gpu] texture pack: read ahead, %llu MB\n", (unsigned long long)at >> 20); }
+            pthread_mutex_lock(&hd_m);
+        }
         struct HdJob *j = &hd_q[hd_read % HD_Q];
         pthread_mutex_unlock(&hd_m);
         if (hd_file) {
@@ -1495,6 +1616,7 @@ static void *hd_thread(void *u) {
 }
 static int hd_start(void) {
     pthread_t th;
+    if (!(hd_gl = calloc(hd_n ? hd_n : 1, sizeof *hd_gl))) return 0;
     if (pthread_create(&th, NULL, hd_thread, NULL)) return 0;
     pthread_detach(th);
     bifrost_hd_found = 1;
@@ -1584,12 +1706,45 @@ static int hd_find(uint32_t name) {  /* 1 + its place, or 0 */
     while (a < b) { uint32_t m = (a + b) / 2; if (hd_dir[m].name < name) a = m + 1; else b = m; }
     return bifrost_hd_found && a < hd_n && hd_dir[a].name == name ? (int)a + 1 : 0;
 }
+static void hd_use(int at, const struct HdJob *j) {  /* takes j's data */
+    HdGl *g = &hd_gl[at];
+    size_t n = 0;
+    for (int l = 0, w = j->w, h = j->h; l < j->nl; l++, w = imax(1, w / 2), h = imax(1, h / 2)) n += j->bs ? (size_t)((w + 3) / 4) * (size_t)((h + 3) / 4) * (size_t)j->bs : (size_t)w * (size_t)h * 4;
+    glGenTextures(1, &g->tex);
+    px_texture_compressed(g->tex, j->fmt, j->w, j->h, j->nl, j->bs, j->data);
+    g->levels = j->nl; g->bytes = (uint32_t)n; g->used = g_frame;
+    hd_bytes += n;
+    hd_count++;
+    g_state_epoch++;
+}
+/* at once, when it comes out of memory */
+static void hd_now(int at) {
+    const HdTex *t = &hd_dir[at];
+    if (hd_file || hd_gl[at].tex || old_way(8) || t->off + t->size > __atomic_load_n(&hd_warm, __ATOMIC_ACQUIRE)) return;
+    struct HdJob j = { .at = at };
+    hd_read_packed(&j);
+    if (j.data) hd_use(at, &j);
+}
+/* those not drawn for a while go when there are many: they are soon back */
+static void hd_evict(void) {
+    if (!bifrost_hd_found || g_frame % 120 || hd_bytes < (size_t)96 << 20) return;
+    for (uint32_t i = 0; i < hd_n; i++) {
+        HdGl *g = &hd_gl[i];
+        if (!g->tex || g_frame - g->used < 600) continue;
+        glDeleteTextures(1, &g->tex);
+        hd_bytes -= g->bytes;
+        *g = (HdGl){ 0 };
+        g_state_epoch++;
+    }
+}
 static void hd_ask(TexEntry *e) {
+    if (hd_gl[e->hd - 1].asked) return;
     pthread_mutex_lock(&hd_m);
     if (hd_in - hd_out < HD_Q) {
         hd_q[hd_in % HD_Q] = (struct HdJob){ .key = e->key, .at = e->hd - 1 };
         hd_in++;
-        e->hd_asked = 1;
+        hd_gl[e->hd - 1].asked = 1;
+        hd_late++;
         pthread_cond_signal(&hd_c);
     }
     pthread_mutex_unlock(&hd_m);
@@ -1603,14 +1758,9 @@ static void hd_take(void) {  /* once a picture: what has been read, two at most 
         struct HdJob j = hd_q[hd_out % HD_Q];
         pthread_mutex_unlock(&hd_m);
         if (!any) return;
-        TexEntry *e = tex_slot(j.key);
-        if (e->key == j.key && !e->hd_tex && j.data) {
-            glGenTextures(1, &e->hd_tex);
-            px_texture_compressed(e->hd_tex, j.fmt, j.w, j.h, j.nl, j.bs, j.data);
-            e->hd_levels = j.nl;
-            hd_count++;
-            g_state_epoch++;
-        } else free(j.data);
+        if (j.data && !hd_gl[j.at].tex) hd_use(j.at, &j);
+        else free(j.data);
+        if (hd_gl[j.at].tex) hd_gl[j.at].asked = 0;  /* to be asked for again once it is gone */
         pthread_mutex_lock(&hd_m);
         hd_out++;
         pthread_mutex_unlock(&hd_m);
@@ -1661,8 +1811,7 @@ void rt_gpu_texture_upload(uint64_t key, int w, int h, int levels, const uint32_
     }
     e->key = key;
     e->hd = hd_find(bifrost_pack_name);
-    e->hd_asked = 0;
-    e->hd_tex = 0;
+    if (e->hd) hd_now(e->hd - 1);
     e->w = w;
     e->h = h;
     e->levels = nl;
@@ -1680,7 +1829,7 @@ static void evict_textures(void) {
     g_tex_count = 0;
     for (size_t i = 0; i < TEX_SLOTS; i++) {
         if (!old[i].key) continue;
-        if (g_frame - old[i].used > 300) { glDeleteTextures(1, &old[i].tex); if (old[i].hd_tex) glDeleteTextures(1, &old[i].hd_tex); continue; }
+        if (g_frame - old[i].used > 300) { glDeleteTextures(1, &old[i].tex); continue; }
         *tex_slot(old[i].key) = old[i];
         g_tex_count++;
     }
@@ -1820,9 +1969,11 @@ static void flush_impl(void) {
     g_pending = 0;
     const DrawState *s = &g_pend;
     if ((s->hw ? !g_nhidx : !g_nverts) || !s->sw || !s->sh) { g_nverts = 0; g_nhverts = g_nhidx = 0; g_npar = 0; g_par_last = -1; g_hb = -1; return; }
-    const Target *t = &g_targets[s->target];
+    Target *t = &g_targets[s->target];
     uint64_t q0 = tns();
-    bind_target(t);
+    const int ds = s->stencil || s->zwrite || s->zfunc != GL_ALWAYS;
+    if (ds) need_depth(t);
+    bind_pass(t, ds);
     uint64_t q1 = tns();
     glEnable(GL_SCISSOR_TEST);
     scissor(t, s->sx, s->sy, s->sw, s->sh);
@@ -2018,6 +2169,7 @@ static void flush(void) {
     g_st.flush_ns += tns() - t0;
 }
 
+static int g_filling;
 /* the GL state of a draw and its target; 0 when it draws nowhere */
 static int build_state(const GpuDraw *d, const GpuVertex *v, DrawState *sp, int *pti, int *pox, int *poy, int *px1, int *py1, int *px2, int *py2) {
     /* BIFROST_SKIP_FX: like PPSSPP's "skip buffer effects", draws into buffers that are never shown
@@ -2046,6 +2198,7 @@ static int build_state(const GpuDraw *d, const GpuVertex *v, DrawState *sp, int 
         }
     }
     Target *t = &g_targets[ti];
+    if (!g_filling) fill_now(t);
     DrawState s;
     memset(&s, 0, sizeof(s));
     s.target = ti;
@@ -2058,7 +2211,10 @@ static int build_state(const GpuDraw *d, const GpuVertex *v, DrawState *sp, int 
             if (si >= 0 && si != ti) {
                 /* another target: sample it in place (GL keeps the order of draws), no copy */
                 const Target *src = &g_targets[si];
-                resolve(si);
+                fill_now(&g_targets[si]);
+                /* its alpha only where the draw looks at it */
+                /* ... or while that picture is the one being drawn: later it would have to be taken out again */
+                if (((d->flags & GPU_F_RGBA) && d->tex_fmt != 0) || old_way(1) || (g_pending && g_pend.target == si) || g_bound_fbo == (GLint)g_targets[si].fbo) resolve(si);
                 s.tex = src->tex;
                 s.uvx[0] = (float)d->tex_w / (float)src->w;
                 s.uvx[1] = (float)d->tex_h / (float)src->h;
@@ -2074,8 +2230,10 @@ static int build_state(const GpuDraw *d, const GpuVertex *v, DrawState *sp, int 
             if (e->key) {
                 s.tex = e->tex; e->used = g_frame; levels = e->levels;
                 if (e->hd) {
-                    if (e->hd_tex) { s.tex = e->hd_tex; hd = e->hd_levels; }
-                    else if (!e->hd_asked) hd_ask(e);
+                    HdGl *g = &hd_gl[e->hd - 1];
+                    if (!g->tex) hd_now(e->hd - 1);
+                    if (g->tex) { s.tex = g->tex; hd = g->levels; g->used = g_frame; }
+                    else hd_ask(e);
                 }
             }
         }
@@ -2200,6 +2358,7 @@ static void frame_depth(Target *t, const GpuDraw *d) {
     if (late < 0) { const char *e = getenv("BIFROST_LATE_ZCLEAR"); late = e && atoi(e) > 0; }
     if (t->drawn_frame == g_frame || !t->zc_frame || t->zc_frame != t->drawn_frame || late || (d->flags & GPU_F_CLEAR)) return;
     flush();
+    need_depth(t);
     bind_target(t);
     glDisable(GL_SCISSOR_TEST);
     glDepthMask(GL_TRUE);
@@ -2214,20 +2373,65 @@ static void note_depth_clear(Target *t, float x0, float y0, float x1, float y1, 
     if (t->zc_rows >= DISP_H - 1) { t->zc_frame = g_frame; t->zc_val = z / 65535.0f; }
 }
 
+/* One rectangle of one colour that replaces what is there, alpha included. Returns that alpha, 256 when the picture has none, or -1 */
+static int plain_fill(const GpuDraw *d, const GpuVertex *v, uint32_t n, uint32_t *rgb, int box[4]) {
+    if (n != 6 || d->textured || (d->flags & (GPU_F_FOG | GPU_F_ZRANGE | GPU_F_CLEAR)) || d->mask_rgb || d->skeep || d->zfunc != 1 || d->zwrite || d->afunc != 1) return -1;
+    const int no_alpha = d->fb_fmt == 0 && !d->stest;
+    if (!no_alpha && (!d->stest || d->sfunc != 1 || (d->zpass != 1 && d->zpass != 2))) return -1;
+    if (d->blend && !(d->bsrc == 2 && d->bdst == 3 && d->beq == 0 && v[0].c0[3] == 255)) return -1;
+    if (v[0].c1[0] || v[0].c1[1] || v[0].c1[2]) return -1;
+    float x0 = v[0].x, y0 = v[0].y, x1 = x0, y1 = y0;
+    for (int i = 1; i < 6; i++) {
+        if (memcmp(v[i].c0, v[0].c0, 4) || memcmp(v[i].c1, v[0].c1, 3)) return -1;
+        x0 = fminf(x0, v[i].x); x1 = fmaxf(x1, v[i].x); y0 = fminf(y0, v[i].y); y1 = fmaxf(y1, v[i].y);
+    }
+    float area = 0;
+    for (int i = 0; i < 6; i++) if ((v[i].x != x0 && v[i].x != x1) || (v[i].y != y0 && v[i].y != y1)) return -1;
+    for (int i = 0; i < 6; i += 3) {
+        const float a = (v[i + 1].x - v[i].x) * (v[i + 2].y - v[i].y) - (v[i + 2].x - v[i].x) * (v[i + 1].y - v[i].y);
+        if (a == 0) return -1;
+        area += fabsf(a) / 2;
+    }
+    /* both halves on the same diagonal: two corners shared */
+    int same = 0;
+    for (int i = 0; i < 3; i++) for (int j = 3; j < 6; j++) same += v[i].x == v[j].x && v[i].y == v[j].y;
+    if (same != 2 || area != (x1 - x0) * (y1 - y0) || x0 != floorf(x0) || y0 != floorf(y0) || x1 != floorf(x1) || y1 != floorf(y1)) return -1;
+    box[0] = (int)x0; box[1] = (int)y0; box[2] = (int)x1; box[3] = (int)y1;
+    *rgb = (uint32_t)v[0].c0[0] | (uint32_t)v[0].c0[1] << 8 | (uint32_t)v[0].c0[2] << 16;
+    return no_alpha ? 256 : d->zpass == 1 ? 0 : d->sref & 0xFF;
+}
 static void draw_impl(const GpuDraw *d, const GpuVertex *v, uint32_t n) {
     if (!g_on || !n) return;
     draw_log(d, v, n, 0);
+    g_filling = 0;
+    uint32_t frgb = 0;
+    int fbox[4], fst = old_way(4) ? -1 : plain_fill(d, v, n, &frgb, fbox);
+    g_filling = fst >= 0;  /* its target's waiting clear may be one it replaces */
     DrawState s;
     int ti, ox, oy, x1, y1, x2, y2;
-    if (!build_state(d, v, &s, &ti, &ox, &oy, &x1, &y1, &x2, &y2)) return;
+    const int built = build_state(d, v, &s, &ti, &ox, &oy, &x1, &y1, &x2, &y2);
+    g_filling = 0;
+    if (!built) return;
     Target *t = &g_targets[ti];
+    if (fst >= 0 && t->zc_frame) { fst = -1; fill_now(t); }  /* the screen's: in their place */
     int bpp = d->fb_fmt == 3 ? 4 : 2;
     frame_depth(t, d);
-    if (g_pending && !memcmp(&g_pend, &s, sizeof(s))) g_st.merged++;
+    if (fst >= 0) {
+        const int X0 = imax(x1, fbox[0] + ox), Y0 = imax(y1, fbox[1] + oy), X1 = imin(x2 + 1, fbox[2] + ox), Y1 = imin(y2 + 1, fbox[3] + oy);
+        if (X1 > X0 && Y1 > Y0) {
+            if (g_pending && g_pend.target == ti) flush();
+            fill_later(t, X0, Y0, X1, Y1, frgb, fst == 256 ? -1 : fst);
+            if (fst && fst < 256 && t->sval_n >= 0) {
+                int k = 0;
+                while (k < t->sval_n && t->sval[k] != fst) k++;
+                if (k == 7) t->sval_n = -1; else if (k == t->sval_n) t->sval[t->sval_n++] = (uint8_t)fst;
+            }
+        }
+    } else if (g_pending && !memcmp(&g_pend, &s, sizeof(s))) g_st.merged++;
     else { flush(); g_pend = s; g_pending = 1; }
     grow((void **)&g_verts, &g_vcap, g_nverts + n, sizeof(GpuVertex));
     GpuVertex *o = g_verts + g_nverts;
-    memcpy(o, v, n * sizeof(GpuVertex));
+    memcpy(o, v, n * sizeof(GpuVertex));  /* (a fill only for its box below) */
     float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
     for (uint32_t i = 0; i < n; i++) {
         o[i].x += (float)ox;
@@ -2237,11 +2441,11 @@ static void draw_impl(const GpuDraw *d, const GpuVertex *v, uint32_t n) {
         if (o[i].y < by0) by0 = o[i].y;
         if (o[i].y > by1) by1 = o[i].y;
     }
-    g_nverts += n;
+    if (fst < 0) g_nverts += n;
     if ((d->flags & GPU_F_CLEAR) && d->zwrite && d->sx1 <= 0 && d->sy1 <= 0 && d->sx2 >= DISP_W - 1 && d->sy2 >= DISP_H - 1) note_depth_clear(t, bx0, by0, bx1, by1, v[0].z);
     int wx0 = imax(x1, (int)bx0), wy0 = imax(y1, (int)by0), wx1 = imin(x2 + 1, (int)bx1 + 1), wy1 = imin(y2 + 1, (int)by1 + 1);
     if (s.sw && s.sh) mark_written(t, wx0, wy0, wx1, wy1);
-    if (s.stencil && (d->clear_stencil || ((d->sfail || d->zfail || d->zpass) && (~d->skeep & 0xFF)))) t->stencil_dirty = 1;
+    if (s.stencil && (d->clear_stencil || ((d->sfail || d->zfail || d->zpass) && (~d->skeep & 0xFF))) && fst < 0) note_stencil(t, &s);
     t->drawn_frame = g_frame;
     t->fmt = (int)d->fb_fmt;
     g_st.draws++;
@@ -2267,14 +2471,7 @@ static void draw_impl(const GpuDraw *d, const GpuVertex *v, uint32_t n) {
                 int ux0 = imax(0, (int)(dxb / 2) + 2 * wx0), ux1 = imin(u->w, (int)(dxb / 2) + 2 * wx1);
                 int uy0 = imax(0, (int)dy + wy0), uy1 = imin(u->h, (int)dy + wy1);
                 if (ux1 <= ux0 || uy1 <= uy0 || ux1 <= u->ux0 || ux0 >= u->ux1 || uy1 <= u->uy0 || uy0 >= u->uy1) continue;
-                flush();
-                uint32_t c = pixel_in(px, u->fmt);
-                bind_target(u);
-                glEnable(GL_SCISSOR_TEST);
-                scissor(u, ux0, uy0, ux1 - ux0, uy1 - uy0);
-                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-                glClearColor((c & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f, ((c >> 16) & 0xFF) / 255.0f, 0.0f);
-                glClear(GL_COLOR_BUFFER_BIT);
+                fill_later(u, ux0, uy0, ux1, uy1, pixel_in(px, u->fmt), -1);
                 mark_written(u, ux0, uy0, ux1, uy1);
                 g_st.fills++;
             }
@@ -2437,7 +2634,7 @@ void rt_gpu_draw_hw(const GpuDraw *d, int cull, const float *params, uint32_t nv
         g_nhidx += n_idx;
         Target *t = &g_targets[ti];
         if (s.sw && s.sh) mark_written(t, x1, y1, x2 + 1, y2 + 1);  /* the scissor: the vertices are not on the CPU */
-        if (s.stencil && (d->clear_stencil || ((d->sfail || d->zfail || d->zpass) && (~d->skeep & 0xFF)))) t->stencil_dirty = 1;
+        if (s.stencil && (d->clear_stencil || ((d->sfail || d->zfail || d->zpass) && (~d->skeep & 0xFF)))) note_stencil(t, &s);
         t->drawn_frame = g_frame;
         t->fmt = (int)d->fb_fmt;
         g_st.draws++;
@@ -2452,6 +2649,7 @@ void rt_gpu_draw_hw(const GpuDraw *d, int cull, const float *params, uint32_t nv
 /* reads rectangle (x, y, w, h) of target ti as RGBA8 into out */
 static int download(int ti, int x, int y, int w, int h, uint32_t *out) {
     if (w <= 0 || h <= 0) return 0;
+    fill_now(&g_targets[ti]);
     flush();
     const Target *t = &g_targets[ti];
     if (t->k != 1.0f) {
@@ -2519,6 +2717,7 @@ void rt_gpu_transfer_begin(uint32_t src, uint32_t spitch, int sx, int sy, uint32
         GLuint snap = snapshot(s, stx, sty, w, h); /* source and destination may overlap */
         if (!snap) return;
         Target *dt = &g_targets[d];
+        fill_now(dt);
         if (dt->k != 1.0f) {
             GLuint from = 0;
             for (int i = 0; i < g_nsnaps; i++) if (g_snaps[i].tex == snap) from = g_snaps[i].fbo;
@@ -2653,6 +2852,7 @@ static void present_impl(uint32_t addr, uint32_t stride, uint32_t fmt, int skip)
             }
         }
     }
+    if (ti >= 0) fill_now(&g_targets[ti]);
     draw_to_window(ti, x, y);
     check_gl("present");
     static int sync_before = -1;
@@ -2680,6 +2880,7 @@ done:
     for (int i = 0; i < g_nsnaps; i++) g_snaps[i].busy = 0;
     follow_resolution();
     hd_take();
+    hd_evict();
     ar_next_frame();
     g_frame++;
     g_st.frames++;
@@ -2880,7 +3081,7 @@ void rt_gpu_report(void) {
     if (!g_on) return;
     if (g_threaded > 0) printf("[gpu] game thread waited for the drawing %llu times, %.1f s in all\n", g_waits, g_wait_us / 1e6);
     if (g_threaded > 0) printf("[gpu] sceGeListSync: waited %llu times (%.1f s), %llu asked while drawing\n", g_lwaits, g_lwait_us / 1e6, g_lpeeks);
-    if (bifrost_hd_found) printf("[gpu] %u textures taken from the pack\n", hd_count);
+    if (bifrost_hd_found) printf("[gpu] %u textures taken from the pack, %llu of them after a moment with the game's own\n", hd_count, hd_late);
     printf("[gpu] GLES %llu frames: %llu draws (%llu merged into the one before, %llu GL draws), %llu vertices, %llu texture uploads (%.1f MB)\n",
            (unsigned long long)g_st.frames, (unsigned long long)g_st.draws, (unsigned long long)g_st.merged, (unsigned long long)g_st.gl_draws,
            (unsigned long long)g_st.verts, (unsigned long long)g_st.uploads, g_st.upload_bytes / 1048576.0);
@@ -2923,6 +3124,7 @@ static void shutdown_impl(void) {
     g_tex = NULL;
     for (int i = 0; i < g_ntargets; i++) {
         glDeleteFramebuffers(1, &g_targets[i].fbo); g_bound_fbo = -1;
+        if (g_targets[i].fbo_c) glDeleteFramebuffers(1, &g_targets[i].fbo_c);
         glDeleteRenderbuffers(1, &g_targets[i].ds);
         glDeleteTextures(1, &g_targets[i].tex);
     }

@@ -56,7 +56,7 @@ The game itself runs at about 97 to 100% of its normal speed. When a scene is to
 - The first-launch install has been tested on the R36S with the 4.4 kernel and on the AIS.
 - Cloth on characters can occasionally flicker.
 - HD texture packs have only been tested in the menus, the opening movie and the first fights.
-- Saving and loading work in a test that triggers the game's own save, but have not been checked at a real save point.
+- Loading a save made on the R36S works. Saving has only been checked in a test that triggers the game's own save.
 
 ## Controls
 
@@ -150,6 +150,12 @@ Game images, extracted files, generated game code, saves and device logs are kep
 Project Aether builds on [gow-psp-recomp v1.6.0](https://github.com/DrummingBird1/gow-psp-recomp/tree/0eef207548ad1c4c537d79dd8ad0e6de3b6d280b). This project adds the OpenGL ES renderer, changes to the runtime for the R36S, an ARM64 build that runs on a PC, the first-launch install, and the Ports launcher.
 
 The first-launch screen uses the [Russo One](https://fonts.google.com/specimen/Russo+One) font by Jovanny Lemonad (SIL Open Font License, see [port/ui/RussoOne-OFL.txt](port/ui/RussoOne-OFL.txt)) and [stb_truetype](https://github.com/nothings/stb) by Sean Barrett (public domain). The texture pack converter reads pictures with stb_image, also by Sean Barrett, in the version that comes with [SDL](https://github.com/libsdl-org/SDL). The frame rate display uses [Roboto](https://github.com/googlefonts/roboto-2) by Google (Apache License 2.0, see [runtime/gles/roboto-LICENSE.txt](runtime/gles/roboto-LICENSE.txt)).
+
+## AI assistance
+
+Project Aether is AI-assisted. [AeolusUX](https://github.com/AeolusUX) leads the project, decides what goes into it and tries it out on the handhelds. [Codex](https://openai.com/codex/) by OpenAI and [Claude](https://claude.com/claude-code) by Anthropic are co-contributors: they helped with the code, the testing and the documentation.
+
+Some commits name them as co-authors, but other commits may have had AI help too.
 
 ## License
 
