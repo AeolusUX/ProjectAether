@@ -1,4 +1,5 @@
-/* The first launch's screen: setup-ui STATUS_FILE SETUP_PID. Shows the percentage and text of setup.sh.
+/* The first launch's screen: setup-ui STATUS_FILE SETUP_PID [pack]. Shows the percentage and text of setup.sh,
+ * or with "pack" those of hdpack, which converts a texture pack.
  * Exit 0: setup finished; 1: it failed (after a button press); 2: the player stopped it (Select + Start). */
 #include <SDL3/SDL.h>
 #include <signal.h>
@@ -95,7 +96,8 @@ static float wrapped(float y, float size, Uint8 r, Uint8 g, Uint8 b, const char 
 
 int main(int argc, char **argv) {
     if (argc < 3) return 1;
-    int pid = atoi(argv[2]), held_sel = 0, held_start = 0, failed = 0, pct = 0;
+    const int pack = argc > 3 && !strcmp(argv[3], "pack");
+    int pid = atoi(argv[2]), failed = 0, pct = 0;
     float shown = 0;
     char msg[256] = "Starting";
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { fprintf(stderr, "setup-ui: %s\n", SDL_GetError()); return 3; }
@@ -120,14 +122,17 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
             if (e.type == SDL_EVENT_QUIT) return 2;
-            if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-                int down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) held_sel = down;
-                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START) held_start = down;
-                if (failed && down) return 1;
-                if (held_sel && held_start) return 2;
-            }
+            if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && failed) return 1;
         }
+        /* asked for, not taken from the events: where Select is the guide button as well, only that one sends them */
+        int pads = 0, stop = 0;
+        SDL_JoystickID *id = SDL_GetGamepads(&pads);
+        for (int i = 0; id && i < pads; i++) {
+            SDL_Gamepad *p = SDL_GetGamepadFromID(id[i]);
+            if (p && SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_BACK) && SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_START)) stop = 1;
+        }
+        SDL_free(id);
+        if (stop && !failed) return 2;
         if (SDL_GetTicks() >= next) {
             next = SDL_GetTicks() + 500;
             FILE *f = fopen(argv[1], "r");
@@ -142,7 +147,7 @@ int main(int argc, char **argv) {
                 }
             }
             if (f) fclose(f);
-            if (!failed && kill(pid, 0) != 0) { failed = 1; snprintf(msg, sizeof msg, "Setup stopped. See ports/aether-coo/setup.log."); }
+            if (!failed && kill(pid, 0) != 0) { failed = 1; snprintf(msg, sizeof msg, "%s stopped. See ports/aether-coo/%s.log.", pack ? "Converting" : "Setup", pack ? "textures" : "setup"); }
         }
         int wi, hi;
         SDL_GetRenderOutputSize(g_r, &wi, &hi);
@@ -161,7 +166,7 @@ int main(int argc, char **argv) {
         }
         if (failed) {
             float y = wrapped(264 * u, 20, 255, 130, 120, msg);
-            text(y + 52 * u, 16, 200, 200, 220, "Press any button to go back");
+            text(y + 52 * u, 16, 200, 200, 220, pack ? "Press any button to play without converting" : "Press any button to go back");
         } else {
             char p[64];
             int s = (int)((SDL_GetTicks() - t0) / 1000);
@@ -172,7 +177,7 @@ int main(int argc, char **argv) {
             SDL_SetRenderDrawColor(g_r, 130, 110, 240, 255); SDL_RenderFillRect(g_r, &bar);
             snprintf(p, sizeof p, "%d%%   %d:%02d", pct, s / 60, s % 60);
             text(323 * u, 20, 200, 200, 220, p);
-            text(384 * u, 16, 170, 170, 200, "This happens only once. Keep the charger plugged in.");
+            text(384 * u, 16, 170, 170, 200, pack ? "This happens only when the texture pack is new or changed." : "This happens only once. Keep the charger plugged in.");
             text(408 * u, 16, 170, 170, 200, "Select + Start stops it. It continues next time.");
         }
         SDL_RenderPresent(g_r);

@@ -4,13 +4,18 @@
 
 # Project Aether
 
-A native ARM64 port of *God of War: Chains of Olympus* (PSP) for the R36S and similar handhelds. It runs the game as a recompiled native program instead of through a PSP emulator, and draws with OpenGL ES.
+Native ARM64 ports of the PSP *God of War* games for the R36S and similar handhelds. *Chains of Olympus* is playable now, and *Ghost of Sparta* is planned. The port runs the game as a recompiled native program instead of through a PSP emulator, and draws with OpenGL ES.
 
 > **Not an official PortMaster port.** Project Aether is independent. It is not affiliated with, endorsed by, or distributed through PortMaster. It uses PortMaster's launcher conventions and controller mapping (`control.txt`) to start from the handheld's **Ports** menu. Please report problems in [this repository's issue tracker](../../issues).
 
 ## Status
 
-**Playable, still in development.** The game starts from the Ports menu and runs through the menus, the opening movie and the first fights, with sound and controls. Later levels have not been tested.
+| Game | State |
+|---|---|
+| *Chains of Olympus* | Playable, still in development |
+| *Ghost of Sparta* | Planned, not started |
+
+Everything below is about *Chains of Olympus*. The game starts from the Ports menu and runs through the menus, the opening movie and the first fights, with sound and controls. Later levels have not been tested.
 
 The port installs from your own ISO: the first launch builds the game on the handheld, which takes 3 to 5 minutes. It contains no game files or game code. There is no download yet, so you need to [build the package](#building) yourself.
 
@@ -41,15 +46,16 @@ The game itself runs at about 97 to 100% of its normal speed. When a scene is to
 - Installing from an ISO on the first launch, with a progress screen
 - Sound that stretches instead of crackling when a scene runs slow
 - An optional on-screen frame rate and game speed display
-- A settings menu in the game
-- Resolutions from 480x272 to 1280x725
-- HD texture packs made for PPSSPP
+- A [settings menu](#settings) in the game, with the buttons, volume, shadows, blur, smoke and resolution
+- Four resolutions, from the PSP's 480x272 up to 1280x725, all in the PSP's shape
+- [HD texture packs](#hd-textures-optional) made for PPSSPP, from a folder next to the game
 
 ### Known limits
 
 - Heavy fights run at 20 fps on the R36S.
 - The first-launch install has been tested on the R36S with the 4.4 kernel and on the AIS.
 - Cloth on characters can occasionally flicker.
+- HD texture packs have only been tested in the menus, the opening movie and the first fights.
 - Saving and loading work in a test that triggers the game's own save, but have not been checked at a real save point.
 
 ## Controls
@@ -68,7 +74,7 @@ The buttons follow the PlayStation layout by position, whatever letters are prin
 
 1. Copy `Aether Chains of Olympus.sh` and the `aether-coo` folder from the package into the handheld's `ports` folder.
 2. Put your own *Chains of Olympus* ISO (US version, `UCUS98653`) in `ports/aether-coo/gamedata`. CSO files do not work.
-3. Plug in the charger and start the game from the **Ports** menu. The first launch takes about 5 minutes. If it is stopped, it continues the next time.
+3. Plug in the charger and start the game from the **Ports** menu. The first launch takes 3 to 5 minutes. If it is stopped, it continues the next time.
 
 ### Settings
 
@@ -82,14 +88,35 @@ Press **FN**, or **L2 + R2** together, in the game to open the settings menu. It
 | `smoke` | `full`, `thin` | `thin` | Thin draws less of the thick smoke after the intro, which slows the game down |
 | `resolution` | `480x272`, `640x363`, `1024x580`, `1280x725` | `480x272` | 640x363 draws the game sharper, but slower. 1024x580 and 1280x725 are for handhelds with a larger screen and a faster graphics chip. On the R36S they are too slow to play |
 | `picture` | `sharp`, `smooth` | `sharp` | Smooth softens the pixel edges |
-| `screen` | `original`, `full` | `original` | Full fills the screen and stretches the picture a little |
+| `screen` | `original`, `full` | `original` | Original keeps the PSP's shape, with black bars. Full fills the screen and stretches the picture a little |
 | `volume` | `0` to `100` | `100` | The game's volume |
 | `button_cross`, `button_circle`, `button_square`, `button_triangle`, `button_l`, `button_r` | `bottom`, `right`, `left`, `top`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3` | PlayStation layout | Which button of the handheld does what |
 | `right_stick_roll` | `on`, `off` | `off` | Rolls when you push the right stick, as well as with L1 + R1 + left stick |
 
 ### HD textures (optional)
 
-Put a PPSSPP texture pack for `UCUS98653` in `ports/aether-coo/textures`: its `textures.ini` and the folders next to it. The game uses it the next time it starts. With nothing in that folder it uses its own textures. The pack needs `hash = quick` and `.png` or `.dds` (DXT5) files. [tools/hdpack](tools/hdpack/hdpack.c) turns a pack into one `.aether` file, which takes less memory and loads faster. Packs are not included.
+The game can use an HD texture pack made for PPSSPP. Packs are not included: you need your own.
+
+1. Close the game.
+2. Copy the pack into `ports/aether-coo/textures`, so that `textures.ini` and the folders next to it are in that folder. Copying the pack's whole `UCUS98653` folder there works too.
+3. Start the game. A converting screen shows first, then the game starts with the new textures.
+
+A pack of 1.2 GB took about 4 minutes on the R36S and 1.5 minutes on the AIS. It is converted once. When you change the pack, the next launch converts only the pictures that changed. You can stop it with Select + Start, and it continues the next time.
+
+To go back to the game's own textures, empty the folder and start the game again.
+
+The pack has to be for the US version (`UCUS98653`), with `hash = quick` in its `textures.ini` and `.png` or `.dds` (DXT5) files. Textures larger than 512 pixels are made smaller. Anything the pack does not cover keeps the game's own texture. `ports/aether-coo/textures.log` lists the pictures that were left out because they are missing or are not real `.png` or `.dds` files.
+
+In the opening fights on the R36S, converted packs ran within about 1 fps of the game's own textures.
+
+**Converting on a PC (optional).** [tools/hdpack](tools/hdpack/hdpack.c) is the same converter. On Linux, or in a Linux container:
+
+```sh
+gcc -O3 -pthread hdpack.c -lm -o hdpack
+./hdpack PACK_FOLDER my-pack.aether
+```
+
+`PACK_FOLDER` is the folder with `textures.ini`. Copy only `my-pack.aether` into `ports/aether-coo/textures`, without the pack: it is much smaller to copy, and the handheld has nothing to convert.
 
 ## Building
 
@@ -106,7 +133,7 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 |---|---|
 | `port/` | The installable port: first-launch setup, its screen, the launcher and the packaging script |
 | `runtime/gles/` | The OpenGL ES renderer and the modified runtime |
-| `tools/hdpack/` | Turns a PPSSPP texture pack into one file that loads faster |
+| `tools/hdpack/` | The texture pack converter, for the handheld and for a PC |
 | `docker/arm64-build/` | The ARM64 build for a PC |
 | `scripts/stage5/` | The development launcher, and the replay, speed and comparison tools |
 | `scripts/stage4/` | Checks for the runtime on its own |
@@ -122,7 +149,7 @@ Game images, extracted files, generated game code, saves and device logs are kep
 
 Project Aether builds on [gow-psp-recomp v1.6.0](https://github.com/DrummingBird1/gow-psp-recomp/tree/0eef207548ad1c4c537d79dd8ad0e6de3b6d280b). This project adds the OpenGL ES renderer, changes to the runtime for the R36S, an ARM64 build that runs on a PC, the first-launch install, and the Ports launcher.
 
-The first-launch screen uses the [Russo One](https://fonts.google.com/specimen/Russo+One) font by Jovanny Lemonad (SIL Open Font License, see [port/ui/RussoOne-OFL.txt](port/ui/RussoOne-OFL.txt)) and [stb_truetype](https://github.com/nothings/stb) by Sean Barrett (public domain). The frame rate display uses [Roboto](https://github.com/googlefonts/roboto-2) by Google (Apache License 2.0, see [runtime/gles/roboto-LICENSE.txt](runtime/gles/roboto-LICENSE.txt)).
+The first-launch screen uses the [Russo One](https://fonts.google.com/specimen/Russo+One) font by Jovanny Lemonad (SIL Open Font License, see [port/ui/RussoOne-OFL.txt](port/ui/RussoOne-OFL.txt)) and [stb_truetype](https://github.com/nothings/stb) by Sean Barrett (public domain). The texture pack converter reads pictures with stb_image, also by Sean Barrett, in the version that comes with [SDL](https://github.com/libsdl-org/SDL). The frame rate display uses [Roboto](https://github.com/googlefonts/roboto-2) by Google (Apache License 2.0, see [runtime/gles/roboto-LICENSE.txt](runtime/gles/roboto-LICENSE.txt)).
 
 ## License
 

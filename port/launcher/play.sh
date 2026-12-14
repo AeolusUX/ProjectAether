@@ -16,6 +16,32 @@ if [ ! -x build/aether-coo ] || ! cmp -s VERSION build/version; then
   if [ $ui = 2 ]; then kill -TERM -- -$pid 2>/dev/null; fi
   if [ $ui = 1 ] || [ $ui = 2 ] || ! cmp -s VERSION build/version; then exit 1; fi
 fi
+# a PPSSPP texture pack in the textures folder: converted once, and again when it changes (only what changed)
+hd=textures
+for d in textures textures/UCUS98653; do
+  [ -f "$d/textures.ini" ] || continue
+  ./hdpack --check "$d" build/textures.aether 2>/dev/null; todo=$?
+  if [ $todo = 1 ]; then
+    rm -f build/pack-status
+    # on the R36S (RK3326), a lower top clock for the processor meanwhile, as for the first launch
+    cpu=/sys/devices/system/cpu/cpu0/cpufreq; cpu_old=
+    if grep -qa rk3326 /proc/device-tree/compatible && grep -qw 1008000 $cpu/scaling_available_frequencies 2>/dev/null; then
+      cpu_old=$(cat $cpu/scaling_max_freq); [ "${cpu_old:-0}" -gt 1008000 ] || cpu_old=
+    fi
+    cpu_restore() { [ -n "$cpu_old" ] && echo "$cpu_old" | sudo -n tee $cpu/scaling_max_freq >/dev/null 2>&1; }
+    trap cpu_restore EXIT; trap "exit 143" TERM INT HUP
+    [ -n "$cpu_old" ] && echo 1008000 | sudo -n tee $cpu/scaling_max_freq >/dev/null 2>&1
+    ./hdpack "$d" build/textures.aether 512 3 build/pack-status >textures.log 2>&1 & pid=$!
+    ./setup-ui build/pack-status $pid pack >>setup-ui.log 2>&1; ui=$?
+    [ $ui = 2 ] && kill -TERM $pid 2>/dev/null
+    wait $pid; todo=$?
+    cpu_restore; trap - EXIT TERM INT HUP
+    [ $ui = 2 ] && exit 1
+  fi
+  # not converted (a full card, for example): the game reads the pack as it is
+  [ $todo = 0 ] && hd=build/textures.aether
+  break
+done
 [ -f play.log ] && mv -f play.log play.log.old
 iso=
 for f in gamedata/*.[iI][sS][oO] gamedata/*.[cC][hH][dD]; do [ -f "$f" ] && iso=$f && break; done
@@ -25,6 +51,6 @@ gpu_old=$(tr " " "\n" <"$gpu/available_frequencies" 2>/dev/null | sort -n | tail
 gpu_restore() { [ -n "$gpu_old" ] && echo "$gpu_old" | sudo -n tee "$gpu/max_freq" >/dev/null; }
 if grep -qa rk3326 /proc/device-tree/compatible && [ "${gpu_old:-0}" -gt 400000000 ]; then trap gpu_restore EXIT; trap "exit 143" TERM INT HUP; echo 400000000 | sudo -n tee "$gpu/max_freq" >/dev/null; fi
 BIFROST_GE_THREAD=1 BIFROST_GL_THREAD=1 BIFROST_MULTITEX=1 BIFROST_PRESENT_THREAD=1 BIFROST_FLIP_VBLANKS=auto \
-BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 BIFROST_HD=textures ./build/aether-coo --disc "$iso" --image build/image.bin --ms0 save \
+BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 BIFROST_HD=$hd ./build/aether-coo --disc "$iso" --image build/image.bin --ms0 save \
   --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls setup/controls.txt $BIFROST_TEST_ARGS >play.log 2>&1
 echo "play_exit=$?" >>play.log

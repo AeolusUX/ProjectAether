@@ -49,17 +49,19 @@ libs=$(while IFS= read -r i; do case "$i" in lib/lib*.a) echo "${i#lib/}";; esac
 objs=$(cd $A/runtime && ls rt_*.o gl_proxy.o bifrost_*.o | tr '\n' ' ')
 echo "-dynamic-linker /lib/ld-linux-aarch64.so.1 --hash-style=gnu --eh-frame-hdr --allow-shlib-undefined -z noexecstack --strip-debug crt1.o crti.o crtbegin.o @GAME@ $objs $libs ../lib/libSDL3.so.0 libGLESv2.so.2 libstdc++.so.6 libm.so.6 libgcc.a libgcc_s.so.1 libc.so.6 libc_nonshared.a libgcc.a crtend.o crtn.o" >$A/runtime/link.rsp
 aarch64-linux-gnu-gcc-14 -O2 -I $R/ge-rebuild.CeQYHJ/include /work/repo/port/ui/setup-ui.c -o $A/setup-ui $A/lib/libSDL3.so.0 -lm -Wl,--allow-shlib-undefined
+aarch64-linux-gnu-gcc-14 -O3 -std=gnu11 -w -mcpu=cortex-a35 -pthread /work/repo/tools/hdpack/hdpack.c -o $A/hdpack -lm
 cp /work/upstream/LICENSE $A/licenses/gow-psp-recomp-GPL-3.0.txt
 cp /work/repo/port/ui/RussoOne-OFL.txt $A/licenses/
 for p in gcc-14 binutils tcc libc6 libgmp10 libmpfr6 libmpc3 libisl23 libzstd1 zlib1g; do [ -f /usr/share/doc/$p/copyright ] && cp -L /usr/share/doc/$p/copyright $A/licenses/$p.txt; done
 echo "Put your own God of War: Chains of Olympus ISO (US version, UCUS98653) in this folder." >$A/gamedata/README.txt
 cat >$A/textures/README.txt <<'T'
 HD textures (optional). Put a PPSSPP texture pack for UCUS98653 here: its textures.ini and the folders next to it,
-or the whole UCUS98653 folder. The game uses it the next time it starts. Empty this folder to go back to the
-game's own textures. Only packs with .png or .dds (DXT5) files and "hash = quick" work.
-A .aether file made with tools/hdpack from Project Aether's source loads faster and is used first.
+or the whole UCUS98653 folder. The next launch converts it, which takes a few minutes, and then starts the game.
+After a change to the pack only the changed pictures are converted. Empty this folder to go back to the game's
+own textures. Only packs with .png or .dds (DXT5) files and "hash = quick" work.
+A .aether file made with tools/hdpack on a PC works too, without a pack next to it.
 T
 cat $A/setup/{translate.py,hot-functions.txt,UCUS98653.recomp.json,recomp/*,include/*,include-gcc/*,include-tcc/*} $A/tools/bin/{cc1,tcc} | sha256sum | cut -c1-16 >$A/setup/CODE_VERSION
 (cd $A && find . -type f ! -name VERSION | sort | xargs sha256sum | sha256sum | cut -c1-16 >/tmp/v && mv /tmp/v VERSION)
-chmod +x /work/pkg/*.sh $A/*.sh $A/setup/*.sh $A/setup-ui $A/tools/bin/* $A/tools/lib/ld-linux-aarch64.so.1
+chmod +x /work/pkg/*.sh $A/*.sh $A/setup/*.sh $A/setup-ui $A/hdpack $A/tools/bin/* $A/tools/lib/ld-linux-aarch64.so.1
 du -sh $A $A/*
