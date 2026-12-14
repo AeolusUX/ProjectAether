@@ -2028,6 +2028,74 @@ void rt_gpu_decode_hw(const GpuHwSrc *source, uint32_t count, GpuHwVertex *out) 
     decode_hw_range(source->fmt, source->data, 0, count - 1, out);
 }
 
+static uint32_t pack_hash_run(const uint8_t *p, uint32_t size) {
+    uint32_t check = 0;
+    if (((uintptr_t)p & 15) == 0 && (size & 63) == 0) {
+        typedef uint16_t V8 __attribute__((vector_size(16)));
+        typedef uint32_t V4 __attribute__((vector_size(16)));
+        V8 cur = { 0 }, mul = { 0xC00B, 0x9BD9, 0x4B73, 0xB651, 0x4D9B, 0x4309, 0x0083, 0x0001 };
+        const V8 *q = (const V8 *)p;
+        for (uint32_t i = 0; i < size / 16; i += 4) {
+            cur += q[i] * mul;
+            cur ^= q[i + 1];
+            cur = (V8)((V4)cur + (V4)q[i + 2]);
+            cur ^= q[i + 3] * mul;
+            mul += 0x2455;
+        }
+        V4 r = (V4)cur + (V4)mul;
+        check = r[0] + r[1] + r[2] + r[3];
+    } else {
+        for (uint32_t i = 0; i + 8 <= size; i += 8) { check += rd32(p + i); check ^= rd32(p + i + 4); }
+    }
+    return check;
+}
+static uint32_t pack_hash(const uint8_t *p, int bits, int bufw, int w, int h) {
+    if (bufw <= w) return pack_hash_run(p, (uint32_t)(bits * (bufw * h + (w - bufw))) / 8);
+    uint32_t r = 0;
+    for (int y = 0; y < h; y++, p += bits * bufw / 8) r = r * 11 ^ pack_hash_run(p, (uint32_t)(bits * w) / 8);
+    return r;
+}
+
+uint64_t ge_smoke_quads_removed, ge_shadow_draws_removed;
+
+static uint32_t thin_particle_indices(const GpuDraw *draw, uint32_t n) {
+    if (!rt_gpu_reduce_effect(GPU_THIN_SMOKE) || n < 12 || n % 6 ||
+        !draw->blend || draw->zwrite || !draw->textured || draw->tex_target ||
+        g_cur.tw[0] != 64 || g_cur.th[0] != 64 || !g_cur.tptr[0]) return n;
+    static uint64_t last_key;
+    static uint32_t hash;
+    if (!draw->tex_key || draw->tex_key != last_key) {
+        hash = pack_hash(g_cur.tptr[0], tex_bits[g_cur.tfmt], g_cur.tbufw[0], 64, 64);
+        last_key = draw->tex_key;
+    }
+    uint32_t keep, step;
+    switch (hash) {
+        case 0xae67f9a3u: if (g_cur.tfmt != 5) return n; keep = 24; step = 6; break;
+        case 0x10c7ce8du:
+        case 0x585990f2u:
+        case 0x5bb6cf34u: keep = 4; step = 4; break;
+        default: return n;
+    }
+    const uint32_t quads = n / 6;
+    if (quads <= keep) return n;
+    uint32_t out = keep;
+    for (uint32_t i = keep; i < quads; i += step, ++out)
+        memmove(g_hidx + out * 6, g_hidx + i * 6, 6 * sizeof(*g_hidx));
+    ge_smoke_quads_removed += quads - out;
+    return out * 6;
+}
+
+/* Preserve VRAM clears, even when a shadow target shares memory with glow. */
+static int skip_shadow(void) {
+    if (!g_gpu || g_soft || !rt_gpu_reduce_effect(GPU_NO_SHADOWS) || (D(GE_CMD_CLEARMODE) & 1)) return 0;
+    const int textured = D(GE_CMD_TEXTUREMAPENABLE) & 1;
+    if ((D(GE_CMD_FRAMEBUFWIDTH) & 0x7fc) == 1024 && (D(GE_CMD_FRAMEBUFPIXFORMAT) & 3) == 0)
+        return textured || !(D(GE_CMD_VERTEXTYPE) >> 23 & 1);
+    const uint32_t texwidth = D(GE_CMD_TEXBUFWIDTH0);
+    return textured && (D(GE_CMD_TEXMAPMODE) & 3) == 1 &&
+           ((texwidth << 8) & 0x0f000000) == VRAM && (texwidth & 0x7ff) == 1024;
+}
+
 static void gpu_hw_submit(const VFmt *f, const uint8_t *first, uint32_t nv, uint32_t n) {
     if (!n) return;
     static float params[GPU_HW_BLOCK * 4];
@@ -2096,6 +2164,7 @@ static void gpu_hw_submit(const VFmt *f, const uint8_t *first, uint32_t nv, uint
 
     GpuDraw draw;
     gpu_setup(&draw);
+    n = thin_particle_indices(&draw, n);
     const int cull = D(GE_CMD_CULLFACEENABLE) & 1 ? ((D(GE_CMD_CULL) & 1) ? 1 : 2) : 0;
     const GpuHwSrc source = { f, first, revision };
     rt_gpu_draw_hw(&draw, cull, params, bone_offset + 3 * bones, &source, nv, g_hidx, n);
@@ -2144,7 +2213,7 @@ uint32_t ge_hw_run(uint32_t op, uint32_t pc, uint32_t stall, uint32_t limit) {
         if ((stall && next == stall) || rt_r32(next) != op) break;
         ++run;
     }
-    if (run < 2) return 0;
+    if (run < 2 || skip_shadow()) return 0;
     VFmt f;
     vfmt_init(&f, D(GE_CMD_VERTEXTYPE));
     if (f.idx || !f.pos || f.through || f.morph != 1) return 0;
@@ -2193,6 +2262,7 @@ void ge_draw_prim(uint32_t op) {
     if (f.idx) ge.iaddr += count * isize;
     else ge.vaddr += count * f.size;
     if (rt_ge_skip_draw) return;
+    if (skip_shadow()) { ++ge_shadow_draws_removed; return; }
     if (f.pos == 0) return;  /* vertices without a position are culled */
     if (prim == 7) prim = 3;
 

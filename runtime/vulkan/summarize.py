@@ -40,12 +40,20 @@ def summarize(path, start, stop):
         print(f"  GE ms per 1000 PSP primitives: {sum(r['ge_ms'] for r in ge) * 1000 / sum(r['prims'] for r in ge):.2f}")
     if (path / "gpu.csv").exists():
         frame_ids = {r["frame"] for r in rows}
-        timings = [r for r in load(path / "gpu.csv") if r["frame"] in frame_ids]
+        gpu = load(path / "gpu.csv")
+        timings = [r for r in gpu if r["frame"] in frame_ids]
         for key in ("upload_ms", "encode_ms", "window_ms", "acquire_ms", "submit_ms", "fence_ms",
                     "passes", "snapshots", "resolves", "vertices"):
             values = [r[key] for r in timings]
             if values:
                 print(f"  Vulkan {key}: mean {mean(values):.2f}, p95 {percentile(values, .95):.2f}")
+        if timings and "smoke_total" in timings[0]:
+            first = gpu.index(timings[0])
+            before = gpu[first - 1] if first else {}
+            for effect in ("smoke", "shadow", "blur", "glow"):
+                key = effect + "_total"
+                removed = timings[-1][key] - before.get(key, 0)
+                print(f"  {effect} removed in window: {removed:.0f}")
 
 
 parser = argparse.ArgumentParser()

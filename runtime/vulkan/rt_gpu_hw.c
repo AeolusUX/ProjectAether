@@ -372,7 +372,23 @@ static int drop_device(void) {
     return 0;
 }
 
+static unsigned g_effect_mask;
+static uint64_t g_blur_draws_removed, g_glow_draws_removed;
+
+int rt_gpu_reduce_effect(unsigned effect) { return (g_effect_mask & effect) != 0; }
+
 int rt_gpu_init(void *window, const char *driver) {
+    const char *effects = getenv("GOW_VK_EFFECT_MASK");
+    if (effects) {
+        char *end;
+        const unsigned long mask = strtoul(effects, &end, 10);
+        if (!*effects || *end || mask > 15) {
+            fprintf(stderr, "[gpu] GOW_VK_EFFECT_MASK must be an integer from 0 to 15\n");
+            return 0;
+        }
+        g_effect_mask = (unsigned)mask;
+    }
+    printf("[gpu] effect reduction mask=%u\n", g_effect_mask);
     if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "[gpu] SDL_Init: %s\n", SDL_GetError()); return 0; }
     /* SDL picks the fast (discrete) GPU of a PC with two; --gpu-power low asks for the integrated one */
     SDL_PropertiesID dp = SDL_CreateProperties();
@@ -1406,10 +1422,37 @@ static void append_hw(const GpuDraw *d, Target *t, int ox, int oy, SDL_Rect sc,
     g_hwindex_count += n;
 }
 
+/* Follow the PSP framebuffer feedback sequence used by the GLES classifier.
+ * Keep the blur's scratch writes. The glow stage can omit its intermediate
+ * draws as well as the final composition. */
+static int skip_post_effect(const GpuDraw *draw) {
+    static uint64_t frame;
+    static unsigned stage;
+    if (frame != g_frame) { frame = g_frame; stage = 0; }
+    if (!draw->textured || !draw->tex_target || draw->fb_fmt != 3 ||
+        draw->tex_bpp != 4 || (draw->flags & GPU_F_CLEAR)) return 0;
+    const int to_display = rt_gpu_shown_fb(draw->fb_addr);
+    const int from_display = rt_gpu_shown_fb(draw->tex_addr);
+    if (!to_display && from_display) {
+        if (draw->blend) stage = GPU_NO_GLOW;
+        else if (stage != GPU_NO_GLOW) stage = GPU_NO_BLUR;
+    }
+    if (stage == GPU_NO_BLUR && to_display && rt_gpu_reduce_effect(GPU_NO_BLUR)) {
+        ++g_blur_draws_removed;
+        return 1;
+    }
+    if (stage == GPU_NO_GLOW && rt_gpu_reduce_effect(GPU_NO_GLOW)) {
+        ++g_glow_draws_removed;
+        return 1;
+    }
+    return 0;
+}
+
 static void record_draw(const GpuDraw *d, const GpuVertex *v, uint32_t n, int cull,
                         const float *parameters, uint32_t vectors, const GpuHwSrc *source,
                         uint32_t vertices, const uint32_t *indices) {
     if (!g_dev || !n) return;
+    if ((g_effect_mask & (GPU_NO_BLUR | GPU_NO_GLOW)) && skip_post_effect(d)) return;
     const bool hardware = source != NULL;
     int bpp = d->fb_fmt == 3 ? 4 : 2, ox, oy;
     uint32_t pitch = (d->fb_stride ? d->fb_stride : 512) * (uint32_t)bpp;
@@ -2382,7 +2425,7 @@ void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
     if (!g_st.frames) {
         const char *path = getenv("GOW_M3_GPU_CSV");
         if (path && (g_probe = fopen(path, "w")))
-            fputs("frame,upload_ms,encode_ms,window_ms,acquire_ms,submit_ms,fence_ms,passes,snapshots,resolves,vertices\n", g_probe);
+            fputs("frame,upload_ms,encode_ms,window_ms,acquire_ms,submit_ms,fence_ms,passes,snapshots,resolves,vertices,smoke_total,shadow_total,blur_total,glow_total\n", g_probe);
     }
     int t = -1, x = 0, y = 0;
     if (addr && stride) {
@@ -2434,12 +2477,14 @@ void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
         static uint64_t old_passes, old_snapshots, old_resolves, old_verts;
         const uint64_t end = SDL_GetTicksNS();
         if (!submit_done) submit_done = end;
-        fprintf(g_probe, "%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%llu,%llu\n",
+        fprintf(g_probe, "%llu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                 (unsigned long long)(g_st.frames + 1), (uploaded - begin) / 1e6, (encoded - uploaded) / 1e6,
                 (window - encoded) / 1e6, (g_st.acquire_ns - old_acquire) / 1e6,
                 (submit_done - window) / 1e6, (end - submit_done) / 1e6,
                 (unsigned long long)(g_st.passes - old_passes), (unsigned long long)(g_st.snapshots - old_snapshots),
-                (unsigned long long)(g_st.resolves - old_resolves), (unsigned long long)(g_st.verts - old_verts));
+                (unsigned long long)(g_st.resolves - old_resolves), (unsigned long long)(g_st.verts - old_verts),
+                (unsigned long long)ge_smoke_quads_removed, (unsigned long long)ge_shadow_draws_removed,
+                (unsigned long long)g_blur_draws_removed, (unsigned long long)g_glow_draws_removed);
         old_passes = g_st.passes; old_snapshots = g_st.snapshots; old_resolves = g_st.resolves; old_verts = g_st.verts;
     }
     reset_recorded();
@@ -2535,6 +2580,9 @@ void rt_gpu_shutdown(void) {
     if (g_probe) { fclose(g_probe); g_probe = NULL; }
     if (!g_dev) return;
     SDL_WaitForGPUIdle(g_dev);
+    printf("[gpu] effect reductions: %llu particle quads, %llu shadow draws, %llu blur draws, %llu glow draws\n",
+           (unsigned long long)ge_smoke_quads_removed, (unsigned long long)ge_shadow_draws_removed,
+           (unsigned long long)g_blur_draws_removed, (unsigned long long)g_glow_draws_removed);
     for (size_t i = 0; i < TEX_SLOTS; i++) if (g_tex[i].key && !g_tex[i].replaced) SDL_ReleaseGPUTexture(g_dev, g_tex[i].tex);
     for (size_t i = 0; g_pack && i < PACK_SLOTS; i++) if (g_pack[i].tex) SDL_ReleaseGPUTexture(g_dev, g_pack[i].tex);
     free(g_pack);
@@ -2595,6 +2643,7 @@ int rt_gpu_capture_full(void) { return 0; }
 float rt_gpu_aspect_squeeze(void) { return 1.0f; }
 int rt_gpu_shown_fb(uint32_t addr) { (void)addr; return 0; }
 void rt_gpu_shutdown(void) {}
+int rt_gpu_reduce_effect(unsigned effect) { (void)effect; return 0; }
 int rt_gpu_texture_resident(uint64_t key) { (void)key; return 1; }
 void rt_gpu_texture_upload(uint64_t key, int w, int h, int levels, const uint32_t *rgba) { (void)key; (void)w; (void)h; (void)levels; (void)rgba; }
 int rt_gpu_texture_is_target(uint32_t addr, uint32_t pitch, int bpp) { (void)addr; (void)pitch; (void)bpp; return 0; }

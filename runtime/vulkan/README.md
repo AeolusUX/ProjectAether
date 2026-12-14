@@ -98,6 +98,44 @@ The full-effects replay keeps shadows and blur on and uses full smoke. The Aethe
 | Shadows off | Skips character-shadow draws and their projected overlays, while preserving clears in VRAM shared with glow | Reuse the GE classification and preserve the clears. Verify blur and glow around the same VRAM addresses. |
 | Blur or glow off | Tracks the post-processing stage by following framebuffer samples | Validate the effect boundaries against Vulkan's target tracking before skipping any passes. |
 
+### Vulkan effects experiment
+
+`GOW_VK_EFFECT_MASK` is a decimal bit mask. The default is `0`, which renders the full effects. Add values to combine them.
+
+| Value | Effect reduction |
+| ---: | --- |
+| 1 | Thin smoke and dust using the GLES texture signatures and index selection |
+| 2 | Omit classified character shadows while retaining clears |
+| 4 | Omit the final blur composition |
+| 8 | Omit classified glow stages |
+
+Thin smoke reduces submitted indices and fragment work. The Vulkan path still decodes the source vertex block. Blur and glow use the PSP framebuffer sequence classifier and are experimental. The exit log reports removed quads and draws. With profiling enabled, the GPU CSV records cumulative counts for each frame.
+
+The isolated replay uses dummy audio by default. Set `AETHER_TEST_AUDIO_DRIVER=alsa` to use the handheld playback device.
+
+```bash
+export GOW_M3_PROFILE=1 GOW_M6_REUSE=1 GOW_M6_STATE=1 GOW_M6_RUNS=1 GOW_VK_FLIP_VBLANKS=2
+GOW_VK_EFFECT_MASK=0 bash run-case.sh vk full 1260 --level-log --frames-at 1240
+GOW_VK_EFFECT_MASK=2 bash run-case.sh vk shadows-off 1260 --level-log --frames-at 1240
+AETHER_TEST_AUDIO_DRIVER=alsa GOW_VK_EFFECT_MASK=3 bash run-case.sh vk alsa-reduced 1260 --level-log --frames-at 1240
+```
+
+One silent run per option, with the full-effects case repeated at the end. Same build, fixed 30 target, 480×272 and 37–41.5 guest seconds at the first beach fight.
+
+| Vulkan effects | FPS | Game speed | P95 frame time | Vulkan passes / snapshots per frame |
+| --- | ---: | ---: | ---: | ---: |
+| Full A | 11.13 | 37.4% | 130.75 ms | 35 / 24 |
+| Thin smoke | 10.93 | 36.7% | 127.47 ms | 35 / 24 |
+| Shadows off | 12.81 | 43.4% | 114.59 ms | 31 / 24 |
+| Blur off | 10.59 | 35.5% | 132.31 ms | 33 / 24 |
+| Glow off | 11.66 | 39.3% | 120.16 ms | 9 / 0 |
+| Thin smoke and shadows off | 12.38 | 42.2% | 113.11 ms | 31 / 24 |
+| Full B | 10.39 | 35.0% | 138.07 ms | 35 / 24 |
+
+Thin smoke removed 249 quads in the timed fight and 10,021 over the whole route. Shadows off saved about 13–16 ms of GE time per fight frame relative to the full-effects runs. Glow off removed all 24 snapshots per frame in this scene, while GE work stayed around 47 ms per frame. Temperatures varied across cases. The two full-effects runs differed by 0.74 FPS. Each option needs alternating repeats before treating a small difference as a gain. All captures showed the fight tutorial. Frame-index captures differ in guest time and scene state, so image parity remains open.
+
+With ALSA enabled, hardware PCM reported running at 44.1 kHz stereo in both cases. Full effects reached 9.95 FPS and 33.3% game speed in the same fight window. Thin smoke plus shadows off reached 11.89 FPS and 39.8% speed. The runtime reported 159 and 147 audio queue underruns respectively over the entire 1,260-frame replay. Both exited normally. These checks verify playback through the hardware device. Listening quality and audio/video sync still need an on-device check.
+
 ## First encounter on R36S
 
 Silent 480×272 replay of UCUS98653, 1,260 frames, Mali-G31 g29p1 on dArkOS. Times below use 37.0–41.5 s of guest time at pi_beach_00, before capture readbacks. Speed divides the guest time advanced by the wall time spent on those same frames. Each row is one run. Temperatures and game state varied.

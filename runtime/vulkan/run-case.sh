@@ -12,7 +12,7 @@ mkdir "$case_name"
 mkdir "$case_name"/{save,frames,home}
 cp gles-settings.txt "$case_name/settings.txt"
 export HOME="$PWD/$case_name/home" XDG_CACHE_HOME="$PWD/$case_name/home"
-export MESA_SHADER_CACHE_DISABLE=true SDL_VIDEO_DRIVER=kmsdrm SDL_AUDIO_DRIVER=dummy
+export MESA_SHADER_CACHE_DISABLE=true SDL_VIDEO_DRIVER=kmsdrm SDL_AUDIO_DRIVER=${AETHER_TEST_AUDIO_DRIVER:-dummy}
 export LD_LIBRARY_PATH="$PWD/$backend"
 game="./$backend/go"
 if [[ $backend = vk ]]; then
@@ -66,6 +66,8 @@ sudo -n systemctl stop emulationstation
 if sudo -n awk 'NR>1 && $4=="y" {found=1} END {exit !found}' /sys/kernel/debug/dri/0/clients; then exit 1; fi
 {
     echo '[inputs]'
+    echo "audio_driver=$SDL_AUDIO_DRIVER"
+    echo "vk_effect_mask=${GOW_VK_EFFECT_MASK:-0}"
     echo "vk_flip_vblanks=${GOW_VK_FLIP_VBLANKS:-1}"
     echo "flip_vblanks=${BIFROST_FLIP_VBLANKS:-na}"
     printf 'runs=%s\n' "${GOW_M6_RUNS:-0}"
