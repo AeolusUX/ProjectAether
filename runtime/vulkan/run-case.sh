@@ -23,6 +23,11 @@ if [[ $backend = vk ]]; then
     [[ vk/${mali##*/} -ef "$mali" ]]
     export GOW_R36S_VULKAN=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/mali.json
     renderer_args=(--gpu-driver vulkan --fps 30)
+    case ${GOW_VK_FLIP_VBLANKS:-1} in
+        1) ;;
+        2|auto) renderer_args=(--gpu-driver vulkan --fps 60) ;;
+        *) echo 'GOW_VK_FLIP_VBLANKS must be 1, 2 or auto' >&2; exit 2 ;;
+    esac
     export GOW_M4_HW_VERTEX=${GOW_M4_HW_VERTEX:-1} GOW_M5_DIRECT_TARGET=${GOW_M5_DIRECT_TARGET:-1}
     export GOW_M6_STATE=${GOW_M6_STATE:-0} GOW_M6_REUSE=${GOW_M6_REUSE:-0} GOW_M6_VERIFY=${GOW_M6_VERIFY:-0}
     if [[ ${GOW_M3_PROFILE:-0} = 1 ]]; then
@@ -61,6 +66,7 @@ sudo -n systemctl stop emulationstation
 if sudo -n awk 'NR>1 && $4=="y" {found=1} END {exit !found}' /sys/kernel/debug/dri/0/clients; then exit 1; fi
 {
     echo '[inputs]'
+    echo "vk_flip_vblanks=${GOW_VK_FLIP_VBLANKS:-1}"
     echo "flip_vblanks=${BIFROST_FLIP_VBLANKS:-na}"
     printf 'runs=%s\n' "${GOW_M6_RUNS:-0}"
     printf 'backend=%s hw=%s direct=%s reuse=%s state=%s verify=%s\n' "$backend" "${GOW_M4_HW_VERTEX:-na}" "${GOW_M5_DIRECT_TARGET:-na}" "${GOW_M6_REUSE:-na}" "${GOW_M6_STATE:-na}" "${GOW_M6_VERIFY:-na}"

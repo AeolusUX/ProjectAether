@@ -34,7 +34,7 @@ The Aether package, its launcher, installed assets and system graphics stack are
 
 ## Build and select
 
-The four C files are modified copies of the corresponding upstream runtime files under GPL-3.0-or-later. See [license](../gles/LICENSE). Hardware parameters and GLSL draw on [Aether GLES](../gles/). This directory has no guest code, shaders compiled to binaries, driver blobs or game data.
+The five C files are modified copies of the corresponding upstream runtime files under GPL-3.0-or-later. See [license](../gles/LICENSE). Hardware parameters and GLSL draw on [Aether GLES](../gles/). This directory has no guest code, shaders compiled to binaries, driver blobs or game data.
 
 Use a Linux host with Bash, ARM64 GCC and G++, glslangValidator and spirv-val. Keep the pinned upstream source outside this repository. Populate its deps/libkirk and deps/libchdr/include. The environment variables below point to local inputs from the existing Chains of Olympus build. The SDL library must support SDL GPU Vulkan and KMSDRM on the proprietary G31 stack. Stock SDL builds that demand depthClamp or shaderClipDistance can fail on g29p1. Use the private SDL 3.4.16 build tested with those requirements disabled. This script does not build SDL or extract the ISO.
 
@@ -71,6 +71,32 @@ python3 runtime/vulkan/summarize.py 37000 41500 build/evidence/{base,combined,si
 ## How to interpret pacing
 
 [The PPSSPP discussion](https://forums.ppsspp.org/showthread.php?tid=22159) describes limiting the game's internal rate with vblank waits. The shipping Aether launcher uses automatic pacing at 59.94 Hz. The isolated GLES reference forces two vblanks to match a nominal 30 FPS workload. The adaptive case restores the automatic cadence, including three vblanks for heavy scenes. The Vulkan runtime uses one virtual 30 Hz vblank. Compare guest time per host second as well as presented FPS. No guest patches were applied. The tests leave clocks alone, use full smoke and skip movies. They do not reproduce the launcher's GPU cap or audio stretch.
+
+## Vulkan adaptive pacing
+
+`GOW_VK_FLIP_VBLANKS=auto` uses the PSP's 59.94 Hz virtual refresh and starts with two vblanks per flip. Four late frames in a 12-frame window move it to three vblanks. It returns to two after sustained headroom. Movies use two vblanks. The test runner selects the appropriate virtual refresh automatically. For direct invocation, pair `auto` or `2` with `--fps 60`. The default runner setting keeps the original 30 Hz path.
+
+The controller adapts the 30/20 cadence from Aether GLES. It keeps the upstream Vulkan host clock, audio-constrained catch-up and synchronous GPU submission. A nominal 20 FPS cadence still requires the renderer to complete a frame in about 50 ms.
+
+Compare both pacing modes on the same binary with fresh case names.
+
+```bash
+export GOW_M3_PROFILE=1 GOW_M6_REUSE=1 GOW_M6_STATE=1 GOW_M6_RUNS=1
+GOW_VK_FLIP_VBLANKS=auto bash run-case.sh vk pace-auto 1260 --level-log
+GOW_VK_FLIP_VBLANKS=2 bash run-case.sh vk pace-2 1260 --level-log
+```
+
+Both modes completed 1,260 frames on the same ARM64 binary on the R36S with dummy audio. In the 37.0–41.5 s guest window at the first beach fight, fixed pacing reached 11.21 FPS at 37.9% game speed. Adaptive pacing reached 9.82 FPS at 49.2% game speed. P95 host frame time rose from 126.47 to 153.88 ms. Adaptive pacing entered three vblanks at 14.529 s and held that cadence throughout the fight. Both runs averaged about 45 ms of GE time and 24 snapshots per fight frame. Each mode ran once. Start temperatures were 72.9 °C fixed and 65.8 °C adaptive. The experiment confirms a cadence change, with real-time play and movie behavior still to verify.
+
+## GLES effect settings
+
+The full-effects replay keeps shadows and blur on and uses full smoke. The Aether launcher settings in the working tree turn shadows off and use thin smoke, with blur and glow on. Treat these as different workloads.
+
+| GLES setting | How it reduces work | Vulkan porting consideration |
+| --- | --- | --- |
+| Thin smoke | Matches known 64×64 particle textures and keeps fewer overlapping quads in large batches | Count matching quads first and compare GPU time. Keep triangle pairs together and preserve guest vertex and carried state. |
+| Shadows off | Skips character-shadow draws and their projected overlays, while preserving clears in VRAM shared with glow | Reuse the GE classification and preserve the clears. Verify blur and glow around the same VRAM addresses. |
+| Blur or glow off | Tracks the post-processing stage by following framebuffer samples | Validate the effect boundaries against Vulkan's target tracking before skipping any passes. |
 
 ## First encounter on R36S
 

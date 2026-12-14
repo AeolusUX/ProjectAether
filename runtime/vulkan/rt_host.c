@@ -33,6 +33,7 @@
 #include "rt_ge.h"
 #include "rt_gpu.h"
 #include "rt_host.h"
+#include "flip_pacing.h"
 #include "rt_kernel.h"
 
 #define DISP_W 480
@@ -344,6 +345,44 @@ static uint32_t g_rgba[DISP_W * DISP_H];
 static uint32_t g_shot_addr, g_shot_stride, g_shot_format;
 
 static uint64_t now_us(void) { return SDL_GetTicksNS() / 1000; }
+
+unsigned aether_flip_vblanks(uint64_t guest_us, uint64_t wait_us, unsigned vblank_us) {
+    static int mode = -1;
+    static unsigned late_history, early_frames, cadence = 2;
+    static uint64_t movie_end_us;
+    if (mode < 0) {
+        const char *setting = SDL_getenv("GOW_VK_FLIP_VBLANKS");
+        mode = setting && !strcmp(setting, "auto") ? 2 : setting && !strcmp(setting, "2");
+        if (mode && vblank_us >= 16000 && vblank_us <= 17000)
+            printf("[pacing] Vulkan flip cadence: %s\n", mode == 2 ? "automatic 30/20" : "fixed 30");
+    }
+    if (!mode || !g_win || !g_o.gpu || vblank_us < 16000 || vblank_us > 17000) return 0;
+    if (g_movie_on) movie_end_us = guest_us + 200000;
+    if (mode == 1 || !g_anchored || g_movie_on || guest_us < movie_end_us) {
+        late_history = early_frames = 0;
+        cadence = 2;
+        return cadence;
+    }
+    const int64_t late = (int64_t)now_us() - (int64_t)g_wall0 -
+                         ((int64_t)guest_us - (int64_t)g_virt0) - (int64_t)wait_us;
+    const unsigned previous = cadence;
+    /* Aether GLES settles at three vblanks when four of twelve frames miss
+     * their slot. Require 24 frames with a spare vblank before trying 30 again. */
+    if (cadence == 2) {
+        late_history = ((late_history << 1) | (late >= vblank_us / 2)) & 0xfff;
+        if (__builtin_popcount(late_history) >= 4) cadence = 3;
+    } else {
+        if (late <= -(int64_t)vblank_us - 2000) ++early_frames;
+        else early_frames = early_frames > 4 ? early_frames - 4 : 0;
+        if (early_frames >= 24) {
+            cadence = 2;
+            late_history = early_frames = 0;
+        }
+    }
+    if (previous != cadence)
+        printf("[pacing] %u vblanks at %.3f s guest\n", cadence, guest_us / 1000000.0);
+    return cadence;
+}
 
 /* --- controls ------------------------------------------------------------------------
  * Bindings: up to 4 keys and 4 gamepad buttons per PSP button and stick direction. The defaults
@@ -977,6 +1016,10 @@ int rt_host_init(const HostOptions *o) {
 }
 void rt_host_shutdown(void) { rt_host_record_close(); }
 int rt_host_present(uint64_t frame, uint32_t addr, uint32_t stride, uint32_t format) { (void)frame; (void)addr; (void)stride; (void)format; return 0; }
+unsigned aether_flip_vblanks(uint64_t guest_us, uint64_t wait_us, unsigned vblank_us) {
+    (void)guest_us; (void)wait_us; (void)vblank_us;
+    return 0;
+}
 int rt_host_idle(uint64_t now_us, uint64_t next_us) { replay_skips(now_us, next_us); return 0; }
 static int live_input(uint32_t *b, int *lx, int *ly, uint64_t now_us) { (void)b; (void)lx; (void)ly; (void)now_us; return 0; }
 void rt_host_movie_playing(int on) { (void)on; }

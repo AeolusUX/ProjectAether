@@ -27,6 +27,7 @@ for source in "$UPSTREAM"/runtime/rt_*.c; do
         rt_ge) source=$here/rt_ge_runs.c ;;
         rt_gesoft) source=$here/rt_gesoft_hw.c ;;
         rt_host) source=$here/rt_host.c ;;
+        rt_hle) source=$here/rt_hle_display.c ;;
     esac
     object=$out/obj/$base.o
     "$cc" -std=gnu11 -O2 -mcpu=cortex-a35 -fno-strict-aliasing -ffp-contract=off -pthread -DGOW_HAVE_SDL \
