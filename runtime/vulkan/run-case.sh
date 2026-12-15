@@ -22,6 +22,7 @@ if [[ $backend = vk ]]; then
     if [[ ! -e vk/${mali##*/} ]]; then ln -s "$mali" vk/; fi
     [[ vk/${mali##*/} -ef "$mali" ]]
     export GOW_R36S_VULKAN=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/mali.json
+    export GOW_VK_GE_THREAD=${GOW_VK_GE_THREAD:-1} GOW_VK_FLIP_VBLANKS=${GOW_VK_FLIP_VBLANKS:-auto}
     renderer_args=(--gpu-driver vulkan --fps 30)
     case ${GOW_VK_FLIP_VBLANKS:-1} in
         1) ;;
@@ -69,6 +70,7 @@ if sudo -n awk 'NR>1 && $4=="y" {found=1} END {exit !found}' /sys/kernel/debug/d
     echo "audio_driver=$SDL_AUDIO_DRIVER"
     echo "vk_effect_mask=${GOW_VK_EFFECT_MASK:-0}"
     echo "vk_flip_vblanks=${GOW_VK_FLIP_VBLANKS:-1}"
+    echo "vk_ge_thread=${GOW_VK_GE_THREAD:-0}"
     echo "flip_vblanks=${BIFROST_FLIP_VBLANKS:-na}"
     printf 'runs=%s\n' "${GOW_M6_RUNS:-0}"
     printf 'backend=%s hw=%s direct=%s reuse=%s state=%s verify=%s\n' "$backend" "${GOW_M4_HW_VERTEX:-na}" "${GOW_M5_DIRECT_TARGET:-na}" "${GOW_M6_REUSE:-na}" "${GOW_M6_STATE:-na}" "${GOW_M6_VERIFY:-na}"

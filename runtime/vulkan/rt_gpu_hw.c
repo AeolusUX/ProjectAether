@@ -37,6 +37,8 @@
 
 #include "psp_rt.h"
 #include "rt_frames.h"
+#include "rt_ge.h"
+#include "rt_ge_internal.h"
 #include "rt_gpu.h"
 #include "rt_gpu_hw.h"
 #include "rt_host.h"
@@ -88,6 +90,7 @@ int rt_gpu_option(int argc, char **argv, int *i) {
 
 #ifdef GOW_HAVE_SDL
 #include <SDL3/SDL.h>
+#include <pthread.h>
 
 #include "gpu_shaders.h"
 #include "ge_hw_spirv.h"
@@ -975,7 +978,16 @@ static int pipeline(uint64_t key) {
 }
 
 /* the full-screen passes of post.hlsl, for a colour format and sample count */
+static SDL_GPUGraphicsPipeline *post_pipeline_locked(SDL_GPUTextureFormat fmt, SDL_GPUSampleCount sc);
+/* the window pass (game thread) and post_chain (worker) may both ask with GOW_VK_GE_THREAD */
+static pthread_mutex_t g_pp_lock = PTHREAD_MUTEX_INITIALIZER;
 static SDL_GPUGraphicsPipeline *post_pipeline(SDL_GPUTextureFormat fmt, SDL_GPUSampleCount sc) {
+    pthread_mutex_lock(&g_pp_lock);
+    SDL_GPUGraphicsPipeline *p = post_pipeline_locked(fmt, sc);
+    pthread_mutex_unlock(&g_pp_lock);
+    return p;
+}
+static SDL_GPUGraphicsPipeline *post_pipeline_locked(SDL_GPUTextureFormat fmt, SDL_GPUSampleCount sc) {
     for (int i = 0; i < g_nppipes; i++) if (g_ppipes[i].fmt == fmt && g_ppipes[i].samples == (int)sc) return g_ppipes[i].p;
     if (g_nppipes == (int)(sizeof(g_ppipes) / sizeof(g_ppipes[0]))) return NULL;
     SDL_GPUColorTargetDescription ct;
@@ -1693,9 +1705,11 @@ void rt_gpu_draw(const GpuDraw *draw, const GpuVertex *vertices, uint32_t count)
 static int g_submit_fails;  /* in a row */
 
 static void submitted(bool ok) {
-    if (ok) { g_submit_fails = 0; return; }
-    if (++g_submit_fails == 1) fprintf(stderr, "[gpu] submitting GPU work failed: %s\n", SDL_GetError());
-    if (g_submit_fails < SUBMIT_FAILS_MAX) return;
+    /* atomic: with GOW_VK_GE_THREAD the worker and the game thread both submit */
+    if (ok) { __atomic_store_n(&g_submit_fails, 0, __ATOMIC_RELAXED); return; }
+    const int fails = __atomic_add_fetch(&g_submit_fails, 1, __ATOMIC_RELAXED);
+    if (fails == 1) fprintf(stderr, "[gpu] submitting GPU work failed: %s\n", SDL_GetError());
+    if (fails < SUBMIT_FAILS_MAX) return;
     fprintf(stderr, "[gpu] submitting GPU work failed %d times in a row: the graphics device was lost; stopping\n", g_submit_fails);
     fflush(stdout);
     fflush(stderr);
@@ -2341,29 +2355,30 @@ static void input_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *sc, Uint32 
 
 /* The displayed framebuffer into the window: FXAA and sharpening at the internal resolution
  * (when on), then scaled into the window, letterboxed, as SDR or HDR. */
-static void draw_to_window(SDL_GPUCommandBuffer *cmd, int t, int x, int y) {
+static SDL_GPUTexture *acquire_window(SDL_GPUCommandBuffer *cmd, Uint32 *sw, Uint32 *sh) {
     SDL_GPUTexture *sc = NULL;
-    Uint32 sw = 0, sh = 0;
     uint64_t t0 = SDL_GetTicksNS();
-    int ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g_win, &sc, &sw, &sh);
+    int ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, g_win, &sc, sw, sh);
     uint64_t dt = SDL_GetTicksNS() - t0;
     g_st.acquire_ns += dt;
     if (dt > g_st.acquire_max) g_st.acquire_max = dt;
     if (dt > 4000000) g_st.acquire_slow++;
-    if (!ok || !sc) return;
-    if (t < 0) {
-        SDL_GPUColorTargetInfo ci;
-        memset(&ci, 0, sizeof(ci));
-        ci.texture = sc;
-        ci.load_op = SDL_GPU_LOADOP_CLEAR;
-        ci.store_op = SDL_GPU_STOREOP_STORE;
-        ci.clear_color.a = 1.0f;
-        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &ci, 1, NULL));
-        return;
-    }
-    int tw, th;
-    float r[4];
-    SDL_GPUTexture *src = post_chain(cmd, t, x, y, &tw, &th, r);
+    return ok ? sc : NULL;
+}
+
+static void clear_window(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *sc) {
+    SDL_GPUColorTargetInfo ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.texture = sc;
+    ci.load_op = SDL_GPU_LOADOP_CLEAR;
+    ci.store_op = SDL_GPU_STOREOP_STORE;
+    ci.clear_color.a = 1.0f;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &ci, 1, NULL));
+}
+
+/* the area r of src (tw x th texels) into the swapchain texture sc, letterboxed, then the overlays */
+static void picture_to_window(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *sc, Uint32 sw, Uint32 sh, SDL_GPUTexture *src, int tw, int th,
+                              const float r[4]) {
     float pw = r[2] - r[0], ph = r[3] - r[1];
     PostU u;
     /* letterbox the 480x272 picture into the window (stretched to --aspect) */
@@ -2372,7 +2387,7 @@ static void draw_to_window(SDL_GPUCommandBuffer *cmd, int t, int x, int y) {
     float dw = floorf(lw * f), dh = floorf(DISP_H * f);
     SDL_GPUViewport vp = { floorf((sw - dw) / 2), floorf((sh - dh) / 2), dw, dh, 0.0f, 1.0f };
     memset(&u, 0, sizeof(u));
-    memcpy(u.src, r, sizeof(r));
+    memcpy(u.src, r, sizeof(u.src));
     u.mode[0] = P_PRESENT;
     float ratio = pw / dw > ph / dh ? pw / dw : ph / dh;  /* source texels per window pixel */
     u.mode[1] = ratio > 1.01f && !rt_gpu_opt.nearest ? (uint32_t)ceilf(ratio) : 1u;
@@ -2383,6 +2398,60 @@ static void draw_to_window(SDL_GPUCommandBuffer *cmd, int t, int x, int y) {
     post_pass(cmd, sc, g_swfmt, SDL_GPU_SAMPLECOUNT_1, SDL_GPU_LOADOP_CLEAR, &vp, NULL, src, tw, th, &u, !rt_gpu_opt.nearest);
     if (rt_gpu_opt.show_fps) fps_overlay(cmd, sc);
     if (rt_gpu_opt.show_input) input_overlay(cmd, sc, sh);
+}
+
+static void draw_to_window(SDL_GPUCommandBuffer *cmd, int t, int x, int y) {
+    Uint32 sw = 0, sh = 0;
+    SDL_GPUTexture *sc = acquire_window(cmd, &sw, &sh);
+    if (!sc) return;
+    if (t < 0) { clear_window(cmd, sc); return; }
+    int tw, th;
+    float r[4];
+    SDL_GPUTexture *src = post_chain(cmd, t, x, y, &tw, &th, r);
+    picture_to_window(cmd, sc, sw, sh, src, tw, th, r);
+}
+
+/* --- GOW_VK_GE_THREAD: hand-off of the finished picture from the worker to the game thread ------ */
+/* The worker copies the shown area (after FXAA and sharpening) into one of two textures. The game
+ * thread, which owns the window, draws the newest one into the swapchain. The worker only ever
+ * writes the texture that is not the newest, and it writes the next one only after the game thread
+ * has submitted its window pass (that present job is queued after the submit), so the GPU, which
+ * runs submissions in order, never sees a texture overwritten before it was shown. */
+static __thread int t_worker;        /* this thread is the display-list worker */
+static uint64_t g_worker_ge_frame_us, g_worker_gpu_frame_us;
+static SDL_GPUTexture *g_hand[2];
+static int g_hand_w[2], g_hand_h[2], g_hand_ok[2];
+static int g_hand_last = -1;         /* worker: the slot written last */
+static int g_hand_pub = -1;          /* the slot the game thread may show (written under g_qm) */
+
+static void handoff_frame(SDL_GPUCommandBuffer *cmd, int t, int x, int y) {
+    const int slot = g_hand_last == 0 ? 1 : 0;
+    g_hand_ok[slot] = 0;
+    g_hand_last = slot;
+    if (t < 0) return;
+    int tw, th;
+    float r[4];
+    SDL_GPUTexture *src = post_chain(cmd, t, x, y, &tw, &th, r);
+    const int pw = (int)(r[2] - r[0]), ph = (int)(r[3] - r[1]);
+    if (pw <= 0 || ph <= 0) return;
+    if (!g_hand[slot] || g_hand_w[slot] != pw || g_hand_h[slot] != ph) {
+        if (g_hand[slot]) SDL_ReleaseGPUTexture(g_dev, g_hand[slot]);  /* SDL keeps it until the GPU is done */
+        g_hand[slot] = make_texture(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, pw, ph, 1, SDL_GPU_SAMPLECOUNT_1);
+        g_hand_w[slot] = pw;
+        g_hand_h[slot] = ph;
+        if (!g_hand[slot]) return;
+    }
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureLocation from, to;
+    memset(&from, 0, sizeof(from));
+    memset(&to, 0, sizeof(to));
+    from.texture = src;
+    from.x = (Uint32)r[0];
+    from.y = (Uint32)r[1];
+    to.texture = g_hand[slot];
+    SDL_CopyGPUTextureToTexture(cp, &from, &to, (Uint32)pw, (Uint32)ph, 1, false);
+    SDL_EndGPUCopyPass(cp);
+    g_hand_ok[slot] = 1;
 }
 
 /* RT_GPU_DUMP=N: after frame N, writes every target's drawn area (gpu) and the same area of PSP
@@ -2420,7 +2489,7 @@ static void debug_dump(void) {
     }
 }
 
-void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
+static void present_impl(uint32_t addr, uint32_t stride, uint32_t fmt) {
     if (!g_dev) return;
     if (!g_st.frames) {
         const char *path = getenv("GOW_M3_GPU_CSV");
@@ -2457,7 +2526,10 @@ void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
     render_frame(cmd);
     const uint64_t encoded = g_probe ? SDL_GetTicksNS() : 0;
     const uint64_t old_acquire = g_st.acquire_ns;
-    if (g_win) draw_to_window(cmd, t, x, y);
+    if (g_win) {
+        if (t_worker) handoff_frame(cmd, t, x, y);  /* the game thread draws it into the window */
+        else draw_to_window(cmd, t, x, y);
+    }
     const uint64_t window = g_probe ? SDL_GetTicksNS() : 0;
     uint64_t submit_done = 0;
     static int sync = -1;
@@ -2468,7 +2540,8 @@ void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
         submit_and_wait_timed(cmd, g_probe ? &submit_done : NULL);
         uint64_t dt = SDL_GetTicksNS() - t0;
         g_st.gpu_wait_ns += dt;
-        rt_perf_us[RT_PERF_GPU] += dt / 1000;  /* --perf-csv gpu_ms (in the next frame's row) */
+        if (t_worker) g_worker_gpu_frame_us += dt / 1000;
+        else rt_perf_us[RT_PERF_GPU] += dt / 1000;
         if (dt > g_st.gpu_wait_max) g_st.gpu_wait_max = dt;
     } else {
         submit(cmd);
@@ -2499,7 +2572,7 @@ void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
     evict_pool();
 }
 
-int rt_gpu_read_target(uint32_t addr, uint32_t stride, uint32_t fmt, uint8_t *rgba) {
+static int read_target_impl(uint32_t addr, uint32_t stride, uint32_t fmt, uint8_t *rgba) {
     if (!g_dev) return 0;
     int x = 0, y = 0, t = display_target(addr, stride, fmt, &x, &y);
     if (t < 0) return 0;
@@ -2512,7 +2585,7 @@ int rt_gpu_read_target(uint32_t addr, uint32_t stride, uint32_t fmt, uint8_t *rg
     return 1;
 }
 
-uint8_t *rt_gpu_read_target_full(uint32_t addr, uint32_t stride, uint32_t fmt, int *w, int *h) {
+static uint8_t *read_target_full_impl(uint32_t addr, uint32_t stride, uint32_t fmt, int *w, int *h) {
     if (!g_dev) return NULL;
     int x = 0, y = 0, t = display_target(addr, stride, fmt, &x, &y);
     if (t < 0) return NULL;
@@ -2532,7 +2605,7 @@ uint8_t *rt_gpu_read_target_full(uint32_t addr, uint32_t stride, uint32_t fmt, i
     return out;
 }
 
-void rt_gpu_report(void) {
+static void report_impl(void) {
     if (!g_dev) return;
     printf("[gpu] %llu frames: %llu draws (%llu merged into the one before), %llu vertices, %llu render passes, %llu texture uploads (%.1f MB), "
            "%llu pipelines\n",
@@ -2576,10 +2649,11 @@ void rt_gpu_report(void) {
         }
 }
 
-void rt_gpu_shutdown(void) {
+static void shutdown_impl(void) {
     if (g_probe) { fclose(g_probe); g_probe = NULL; }
     if (!g_dev) return;
     SDL_WaitForGPUIdle(g_dev);
+    for (int i = 0; i < 2; i++) if (g_hand[i]) { SDL_ReleaseGPUTexture(g_dev, g_hand[i]); g_hand[i] = NULL; }
     printf("[gpu] effect reductions: %llu particle quads, %llu shadow draws, %llu blur draws, %llu glow draws\n",
            (unsigned long long)ge_smoke_quads_removed, (unsigned long long)ge_shadow_draws_removed,
            (unsigned long long)g_blur_draws_removed, (unsigned long long)g_glow_draws_removed);
@@ -2635,6 +2709,221 @@ void rt_gpu_shutdown(void) {
     g_dev = NULL;
 }
 
+
+/* --- GOW_VK_GE_THREAD=1: display lists on a thread of their own ------------------------------- */
+/* As the GLES renderer's BIFROST_GE_THREAD: sceGeListEnQueue queues the list and returns, a worker
+ * thread interprets it and records the GPU work, and sceGeListSync waits for that list, so the game
+ * thread runs its next frame's logic while the worker draws this one. At a flip the worker uploads,
+ * encodes and submits the frame and hands the picture over; the game thread keeps the window (SDL
+ * acquires the swapchain on the thread that made the window) and shows the newest finished picture.
+ * At most one present is outstanding, so the window shows each frame one frame later. Anything else
+ * that reaches the GPU from the game thread (screenshots, frame captures, the report, shutdown, the
+ * video decoder's writes) first waits until the worker has done everything queued. */
+enum { JOB_LIST, JOB_PRESENT, JOB_MEMCHANGED, JOB_EXIT };
+typedef struct { int kind, skip; uint32_t a, b, c, id; } GeJob;
+#define GEQ 4096u
+static GeJob g_q[GEQ];
+static unsigned g_qhead, g_qtail;
+static unsigned long long g_pres_sub, g_pres_done, g_waits, g_wait_ns, g_lwaits, g_lwait_ns, g_lpeeks;
+static uint64_t g_worker_list_ns, g_worker_present_ns;
+static uint32_t g_list_done;  /* the id of the last list the worker finished */
+static uint32_t g_list_max;   /* the newest id queued or run (game thread) */
+static pthread_mutex_t g_qm = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_completed_ge_us, g_completed_gpu_us, g_completed_prims, g_completed_verts;
+static pthread_cond_t g_qc = PTHREAD_COND_INITIALIZER, g_qd = PTHREAD_COND_INITIALIZER;
+static pthread_t g_worker;
+static int g_threaded = -1;
+
+static void *ge_worker(void *u) {
+    (void)u;
+    t_worker = 1;
+    for (;;) {
+        pthread_mutex_lock(&g_qm);
+        while (g_qhead == g_qtail) pthread_cond_wait(&g_qc, &g_qm);
+        GeJob j = g_q[g_qhead % GEQ];
+        pthread_mutex_unlock(&g_qm);
+        const uint64_t t0 = SDL_GetTicksNS();
+        switch (j.kind) {
+        case JOB_LIST:
+            rt_ge_skip_draw = j.skip;
+            rt_ge_run(j.a, j.b);
+            g_worker_list_ns += SDL_GetTicksNS() - t0;
+            break;
+        case JOB_PRESENT:
+            present_impl(j.a, j.b, j.c);
+            g_worker_present_ns += SDL_GetTicksNS() - t0;
+            break;
+        case JOB_MEMCHANGED: ge_memory_changed(); break;
+        default: break;
+        }
+        pthread_mutex_lock(&g_qm);
+        g_qhead++;
+        g_completed_ge_us += g_worker_ge_frame_us;
+        g_completed_gpu_us += g_worker_gpu_frame_us;
+        g_worker_ge_frame_us = g_worker_gpu_frame_us = 0;
+        g_completed_prims = ge_stats.prims;
+        g_completed_verts = ge_stats.verts_xformed;
+        if (j.kind == JOB_LIST) g_list_done = j.id;
+        if (j.kind == JOB_PRESENT) { g_pres_done++; g_hand_pub = g_hand_last; }
+        pthread_cond_broadcast(&g_qd);
+        pthread_mutex_unlock(&g_qm);
+        if (j.kind == JOB_EXIT) break;
+    }
+    return NULL;
+}
+
+int rt_gpu_ge_threaded(void) {
+    if (g_threaded < 0) {
+        const char *e = getenv("GOW_VK_GE_THREAD");
+        g_threaded = g_dev && e && !strcmp(e, "1");
+        if (g_threaded) {
+            if (pthread_create(&g_worker, NULL, ge_worker, NULL) != 0) {
+                fprintf(stderr, "[gpu] could not start the display-list thread; lists run on the game thread\n");
+                g_threaded = 0;
+            } else {
+                puts("[gpu] display lists run on a thread of their own");
+            }
+        }
+    }
+    return g_threaded > 0;
+}
+
+static void ge_push(GeJob j) {
+    pthread_mutex_lock(&g_qm);
+    while (g_qtail - g_qhead >= GEQ) pthread_cond_wait(&g_qd, &g_qm);
+    g_q[g_qtail % GEQ] = j;
+    g_qtail++;
+    if (j.kind == JOB_PRESENT) g_pres_sub++;
+    pthread_cond_signal(&g_qc);
+    pthread_mutex_unlock(&g_qm);
+}
+
+/* waits until the worker has done all but `left` presents (left < 0: everything queued) */
+static void ge_wait(long long left) {
+    if (g_threaded <= 0 || t_worker) return;
+    const uint64_t t0 = SDL_GetTicksNS();
+    int waited = 0;
+    pthread_mutex_lock(&g_qm);
+    if (left < 0) while (g_qhead != g_qtail) { pthread_cond_wait(&g_qd, &g_qm); waited = 1; }
+    else while (g_pres_done + (unsigned long long)left < g_pres_sub) { pthread_cond_wait(&g_qd, &g_qm); waited = 1; }
+    pthread_mutex_unlock(&g_qm);
+    if (waited) { g_waits++; g_wait_ns += SDL_GetTicksNS() - t0; }
+}
+
+void rt_gpu_ge_wait_idle(void) { ge_wait(-1); }
+
+void rt_gpu_ge_submit_list(uint32_t list, uint32_t stall, int skip, uint32_t id) {
+    g_list_max = id;
+    ge_push((GeJob){ .kind = JOB_LIST, .a = list, .b = stall, .skip = skip, .id = id });
+}
+
+/* a list the game thread ran itself (during a movie), after everything queued: it counts as done */
+void rt_gpu_ge_list_ran(uint32_t id) {
+    if (g_threaded <= 0) return;
+    g_list_max = id;
+    pthread_mutex_lock(&g_qm);
+    g_list_done = id;
+    g_completed_prims = ge_stats.prims;
+    g_completed_verts = ge_stats.verts_xformed;
+    pthread_mutex_unlock(&g_qm);
+}
+
+void rt_gpu_ge_note_list_time(uint64_t us) {
+    if (t_worker) g_worker_ge_frame_us += us;
+    else rt_perf_us[RT_PERF_GE] += us;
+}
+
+int rt_gpu_ge_frame_stats(uint64_t *ge_us, uint64_t *gpu_us, uint64_t *prims, uint64_t *verts) {
+    if (g_threaded <= 0) return 0;
+    pthread_mutex_lock(&g_qm);
+    *ge_us += g_completed_ge_us;
+    *gpu_us += g_completed_gpu_us;
+    *prims = g_completed_prims;
+    *verts = g_completed_verts;
+    g_completed_ge_us = g_completed_gpu_us = 0;
+    pthread_mutex_unlock(&g_qm);
+    return 1;
+}
+
+/* sceGeListSync: 0 when list `id` is done; mode 1 only asks (2: still drawing), mode 0 waits */
+int rt_gpu_ge_list_sync(uint32_t id, uint32_t mode) {
+    if (g_threaded <= 0 || (int32_t)(id - g_list_max) > 0) return 0;  /* an id never queued: nothing to wait for */
+    pthread_mutex_lock(&g_qm);
+    int done = (int32_t)(g_list_done - id) >= 0;
+    pthread_mutex_unlock(&g_qm);
+    if (done) return 0;
+    if (mode == 1) { g_lpeeks++; return 2; }
+    const uint64_t t0 = SDL_GetTicksNS();
+    pthread_mutex_lock(&g_qm);
+    while ((int32_t)(g_list_done - id) < 0) pthread_cond_wait(&g_qd, &g_qm);
+    pthread_mutex_unlock(&g_qm);
+    g_lwaits++;
+    g_lwait_ns += SDL_GetTicksNS() - t0;
+    return 0;
+}
+
+void rt_gpu_ge_memory_changed(void) {
+    if (rt_gpu_ge_threaded() && !t_worker) ge_push((GeJob){ .kind = JOB_MEMCHANGED });
+    else ge_memory_changed();
+}
+
+/* game thread: the newest finished picture into the window */
+static void show_handoff(void) {
+    pthread_mutex_lock(&g_qm);
+    const int slot = g_hand_pub;
+    pthread_mutex_unlock(&g_qm);
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(g_dev);
+    if (!cmd) return;
+    Uint32 sw = 0, sh = 0;
+    SDL_GPUTexture *sc = acquire_window(cmd, &sw, &sh);
+    if (sc) {
+        if (slot < 0 || !g_hand_ok[slot] || !g_hand[slot]) clear_window(cmd, sc);
+        else {
+            const float r[4] = { 0, 0, (float)g_hand_w[slot], (float)g_hand_h[slot] };
+            picture_to_window(cmd, sc, sw, sh, g_hand[slot], g_hand_w[slot], g_hand_h[slot], r);
+        }
+    }
+    submit(cmd);
+}
+
+void rt_gpu_present(uint32_t addr, uint32_t stride, uint32_t fmt) {
+    if (!g_dev) return;
+    if (!rt_gpu_ge_threaded() || t_worker) { present_impl(addr, stride, fmt); return; }
+    ge_push((GeJob){ .kind = JOB_PRESENT, .a = addr, .b = stride, .c = fmt });
+    ge_wait(1);
+    if (g_win) show_handoff();
+}
+
+int rt_gpu_read_target(uint32_t addr, uint32_t stride, uint32_t fmt, uint8_t *rgba) {
+    ge_wait(-1);
+    return read_target_impl(addr, stride, fmt, rgba);
+}
+
+uint8_t *rt_gpu_read_target_full(uint32_t addr, uint32_t stride, uint32_t fmt, int *w, int *h) {
+    ge_wait(-1);
+    return read_target_full_impl(addr, stride, fmt, w, h);
+}
+
+void rt_gpu_report(void) {
+    ge_wait(-1);
+    if (g_threaded > 0) {
+        printf("[gpu] display-list thread: lists %.1f s, presents %.1f s; game thread waited for a present %llu times (%.1f s)\n",
+               g_worker_list_ns / 1e9, g_worker_present_ns / 1e9, g_waits, g_wait_ns / 1e9);
+        printf("[gpu] sceGeListSync: waited %llu times (%.1f s), %llu asked while drawing\n", g_lwaits, g_lwait_ns / 1e9, g_lpeeks);
+    }
+    report_impl();
+}
+
+void rt_gpu_shutdown(void) {
+    if (g_threaded > 0 && !t_worker) {
+        ge_wait(-1);
+        ge_push((GeJob){ .kind = JOB_EXIT });
+        pthread_join(g_worker, NULL);
+        g_threaded = 0;
+    }
+    shutdown_impl();
+}
+
 #else  /* no SDL: no hardware renderer */
 int rt_gpu_init(void *window, const char *driver) { (void)window; (void)driver; fprintf(stderr, "[gpu] built without SDL3\n"); return 0; }
 int rt_gpu_active(void) { return 0; }
@@ -2666,6 +2955,17 @@ uint8_t *rt_gpu_read_target_full(uint32_t addr, uint32_t stride, uint32_t fmt, i
     return NULL;
 }
 void rt_gpu_report(void) {}
+int rt_gpu_ge_threaded(void) { return 0; }
+void rt_gpu_ge_submit_list(uint32_t list, uint32_t stall, int skip, uint32_t id) { (void)list; (void)stall; (void)skip; (void)id; }
+int rt_gpu_ge_list_sync(uint32_t id, uint32_t mode) { (void)id; (void)mode; return 0; }
+void rt_gpu_ge_memory_changed(void) { ge_memory_changed(); }
+void rt_gpu_ge_wait_idle(void) {}
+void rt_gpu_ge_list_ran(uint32_t id) { (void)id; }
+void rt_gpu_ge_note_list_time(uint64_t us) { rt_perf_us[RT_PERF_GE] += us; }
+int rt_gpu_ge_frame_stats(uint64_t *ge_us, uint64_t *gpu_us, uint64_t *prims, uint64_t *verts) {
+    (void)ge_us; (void)gpu_us; (void)prims; (void)verts;
+    return 0;
+}
 void rt_gpu_debug_compare_texture(uint32_t addr, uint32_t pitch, int bpp, int fmt, int w, int h) {
     (void)addr; (void)pitch; (void)bpp; (void)fmt; (void)w; (void)h;
 }

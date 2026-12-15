@@ -12,6 +12,10 @@
 #include "rt_host.h"
 #include "rt_kernel.h"
 #include "flip_pacing.h"
+#include "rt_gpu_hw.h"
+
+int rt_host_movie_on(void);  /* rt_host.c */
+static int g_skip_cur = -1;   /* GOW_VK_GE_THREAD: skip flag for the lists queued next; -1: rt_ge_skip_draw */
 
 int rt_hle_verbose;
 const char *volatile rt_hle_last = "";
@@ -111,12 +115,15 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
     g_fb_addr = A0; g_fb_width = A1; g_fb_format = A2;
     if (g_frames == 1 || g_frames % 600 == 0)
         rt_log("[display] frame %llu: framebuffer %08X width %u format %u\n", (unsigned long long)g_frames, A0, A1, A2);
-    rt_ge_skip_draw = g_frames + 1 < rt_fast_forward;  /* the next frame's drawing */
+    /* the next frame's drawing; with the display-list thread it travels with each queued list,
+     * since the worker may still be drawing this frame */
+    if (rt_gpu_ge_threaded()) g_skip_cur = g_frames + 1 < rt_fast_forward;
+    else rt_ge_skip_draw = g_frames + 1 < rt_fast_forward;
     if (rt_fast_forward && g_frames + 1 == rt_fast_forward) rt_log("[display] fast-forward over: drawing from frame %u\n", rt_fast_forward);
     rt_frames_present(g_frames, k_now, A0, A1, A2);
     int closed = rt_host_present(g_frames, A0, A1, A2);
     rt_frames_after_present(g_frames, A0, A1, A2);
-    ge_memory_changed();  /* the CPU may change textures before the next frame */
+    rt_gpu_ge_memory_changed();  /* the CPU may change textures before the next frame (in queue order) */
     if (closed) k_stop(RT_ABORT_HLE, 0, (uint32_t)g_frames, "window closed");
     if (rt_max_frames && g_frames >= rt_max_frames) k_stop(RT_ABORT_BUDGET, 0, (uint32_t)g_frames, "frame limit reached");
     if (A0 && prev && A0 != prev) {
@@ -142,12 +149,23 @@ static void hle_GeEdramGetSize(RtCtx *c) { RET(0x00200000u); }
 static void hle_GeEdramSetAddrTranslation(RtCtx *c) { RET(0x400u); }
 static void hle_GeListEnQueue(RtCtx *c) {
     g_ge_lists++;
-    rt_ge_run(A0, A1);
+    if (rt_gpu_ge_threaded() && !rt_host_movie_on()) {
+        rt_gpu_ge_submit_list(A0, A1, g_skip_cur < 0 ? rt_ge_skip_draw : g_skip_cur, g_ge_lists);
+    } else {
+        /* during a movie the decoder writes frames into memory that queued lists may read, so the
+         * lists run here, in order, after everything queued before them */
+        rt_gpu_ge_wait_idle();
+        if (g_skip_cur >= 0) rt_ge_skip_draw = g_skip_cur;
+        rt_ge_run(A0, A1);
+        rt_gpu_ge_list_ran(g_ge_lists);
+    }
     if (g_ge_lists <= 3 || (g_ge_lists & (g_ge_lists - 1)) == 0)
         rt_log("[ge] display list #%u enqueued: list %08X stall %08X cb %d\n", g_ge_lists, A0, A1, (int)A2);
     RET(g_ge_lists);
 }
-static void hle_GeListSync(RtCtx *c) { RET(0); }  /* PSP_GE_LIST_COMPLETED */
+/* PSP_GE_LIST_COMPLETED (0) at once, or with the display-list thread, once list A0 is done (mode A1 == 1
+ * only asks: 2 while it is still drawing) */
+static void hle_GeListSync(RtCtx *c) { RET((uint32_t)rt_gpu_ge_list_sync(A0, A1)); }
 
 /* --- controller --------------------------------------------------------------- */
 /* SceCtrlData: TimeStamp, Buttons, Lx, Ly, 6 reserved bytes. Every entry gets the current

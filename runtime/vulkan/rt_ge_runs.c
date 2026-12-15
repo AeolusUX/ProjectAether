@@ -164,7 +164,7 @@ void rt_ge_run(uint32_t list, uint32_t stall) {
     uint64_t t0 = rt_frames_host_us();
     run_list(list, stall);
     ge_flush(FLUSH_LIST_END);
-    rt_perf_us[RT_PERF_GE] += rt_frames_host_us() - t0;
+    rt_gpu_ge_note_list_time(rt_frames_host_us() - t0);
 }
 
 static const char *prim_names[8] = { "points", "lines", "line strip", "triangles", "tri strip", "tri fan", "sprites", "keep" };

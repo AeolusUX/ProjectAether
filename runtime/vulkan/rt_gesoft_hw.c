@@ -2436,6 +2436,9 @@ void ge_block_transfer(uint32_t op) {
  * take the new memory. */
 void rt_ge_cpu_wrote(uint32_t addr, uint32_t pitch, int w, int h, int bpp) {
     if (w <= 0 || h <= 0) return;
+    /* GOW_VK_GE_THREAD: the video decoder calls this on the game thread; with the worker idle, the
+     * page stamps and the GPU's targets are this thread's to change until the next job is queued */
+    rt_gpu_ge_wait_idle();
     stamp_pages(addr, addr + (uint32_t)(h - 1) * pitch + (uint32_t)(w * bpp));
     if (g_gpu) rt_gpu_memory_written(addr, pitch, 0, 0, w, h, bpp);
 }

@@ -538,6 +538,7 @@ void rt_host_movie_playing(int on) {
     if (on != g_movie_on) g_skip_req = 0;
     g_movie_on = on;
 }
+int rt_host_movie_on(void) { return g_movie_on; }  /* GOW_VK_GE_THREAD runs lists in place during movies */
 
 /* A skip the player asked for is written to the input recording ("movie=US"), so that its replay
  * skips the same movie at the same point; a replay takes the recording's skips. */
@@ -1023,6 +1024,7 @@ unsigned aether_flip_vblanks(uint64_t guest_us, uint64_t wait_us, unsigned vblan
 int rt_host_idle(uint64_t now_us, uint64_t next_us) { replay_skips(now_us, next_us); return 0; }
 static int live_input(uint32_t *b, int *lx, int *ly, uint64_t now_us) { (void)b; (void)lx; (void)ly; (void)now_us; return 0; }
 void rt_host_movie_playing(int on) { (void)on; }
+int rt_host_movie_on(void) { return 0; }
 int rt_host_take_movie_skip(void) { return replay_movie_skip(); }
 void rt_host_rumble(float strength, int ms) { (void)strength; (void)ms; }
 #endif

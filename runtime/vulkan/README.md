@@ -34,7 +34,7 @@ The Aether package, its launcher, installed assets and system graphics stack are
 
 ## Build and select
 
-The five C files are modified copies of the corresponding upstream runtime files under GPL-3.0-or-later. See [license](../gles/LICENSE). Hardware parameters and GLSL draw on [Aether GLES](../gles/). This directory has no guest code, shaders compiled to binaries, driver blobs or game data.
+The six C files are modified copies of the corresponding upstream runtime files under GPL-3.0-or-later. See [license](../gles/LICENSE). Hardware parameters and GLSL draw on [Aether GLES](../gles/). This directory has no guest code, shaders compiled to binaries, driver blobs or game data.
 
 Use a Linux host with Bash, ARM64 GCC and G++, glslangValidator and spirv-val. Keep the pinned upstream source outside this repository. Populate its deps/libkirk and deps/libchdr/include. The environment variables below point to local inputs from the existing Chains of Olympus build. The SDL library must support SDL GPU Vulkan and KMSDRM on the proprietary G31 stack. Stock SDL builds that demand depthClamp or shaderClipDistance can fail on g29p1. Use the private SDL 3.4.16 build tested with those requirements disabled. This script does not build SDL or extract the ISO.
 
@@ -50,7 +50,7 @@ This rebuilds all runtime objects with the Vulkan replacements. Build GLES separ
 
 ```bash
 chmod +x vk/go gles/go
-export GOW_M3_PROFILE=1
+export GOW_M3_PROFILE=1 GOW_VK_GE_THREAD=0 GOW_VK_FLIP_VBLANKS=1
 play() { bash run-case.sh "$1" "$2" 1260 --level-log --frames-at 1240,1255; }
 GOW_M6_REUSE=1 GOW_M6_STATE=1 GOW_M6_VERIFY=1 play vk shadow
 GOW_M6_REUSE=1 GOW_M6_STATE=1 play vk combined
@@ -74,7 +74,7 @@ python3 runtime/vulkan/summarize.py 37000 41500 build/evidence/{base,combined,si
 
 ## Vulkan adaptive pacing
 
-`GOW_VK_FLIP_VBLANKS=auto` uses the PSP's 59.94 Hz virtual refresh and starts with two vblanks per flip. Four late frames in a 12-frame window move it to three vblanks. It returns to two after sustained headroom. Movies use two vblanks. The test runner selects the appropriate virtual refresh automatically. For direct invocation, pair `auto` or `2` with `--fps 60`. The default runner setting keeps the original 30 Hz path.
+`GOW_VK_FLIP_VBLANKS=auto` uses the PSP's 59.94 Hz virtual refresh and starts with two vblanks per flip. Four late frames in a 12-frame window move it to three vblanks. It returns to two after sustained headroom. Movies use two vblanks. The test runner selects the appropriate virtual refresh automatically. For direct invocation, pair `auto` or `2` with `--fps 60`. The runner defaults to automatic cadence.
 
 The controller adapts the 30/20 cadence from Aether GLES. It keeps the upstream Vulkan host clock, audio-constrained catch-up and synchronous GPU submission. A nominal 20 FPS cadence still requires the renderer to complete a frame in about 50 ms.
 
@@ -135,6 +135,14 @@ One silent run per option, with the full-effects case repeated at the end. Same 
 Thin smoke removed 249 quads in the timed fight and 10,021 over the whole route. Shadows off saved about 13–16 ms of GE time per fight frame relative to the full-effects runs. Glow off removed all 24 snapshots per frame in this scene, while GE work stayed around 47 ms per frame. Temperatures varied across cases. The two full-effects runs differed by 0.74 FPS. Each option needs alternating repeats before treating a small difference as a gain. All captures showed the fight tutorial. Frame-index captures differ in guest time and scene state, so image parity remains open.
 
 With ALSA enabled, hardware PCM reported running at 44.1 kHz stereo in both cases. Full effects reached 9.95 FPS and 33.3% game speed in the same fight window. Thin smoke plus shadows off reached 11.89 FPS and 39.8% speed. The runtime reported 159 and 147 audio queue underruns respectively over the entire 1,260-frame replay. Both exited normally. These checks verify playback through the hardware device. Listening quality and audio/video sync still need an on-device check.
+
+### GE worker
+
+The R36S test launcher enables the GE worker and adaptive 30/20 pacing. Use `GOW_VK_GE_THREAD=0` to run lists on the game thread. Set `GOW_VK_FLIP_VBLANKS=1` for the original 30 Hz guest path, or `2` for a fixed two-vblank cadence at 59.94 Hz. Direct binary invocations can set `GOW_VK_GE_THREAD=1 GOW_VK_FLIP_VBLANKS=auto` and pass `--fps 60`.
+
+The worker draws display lists and hands finished pictures to the window thread. The displayed image can lag by one frame. During movies display lists run on the game thread. The profiling CSV reads completed worker timings and counters under the queue lock, so those values can lag by a frame as well.
+
+On the R36S at 480×272 with live ALSA and reduced effects, the worker reached 19.11 FPS at 63.8% game speed with fixed pacing. The fixed baseline was 12.58–12.72 FPS at 42.6–42.9% speed. With adaptive pacing the worker reached 18.58 FPS at 93.0% game speed. This first-fight replay still had audio underruns and does not establish full-game or movie parity.
 
 ## First encounter on R36S
 
