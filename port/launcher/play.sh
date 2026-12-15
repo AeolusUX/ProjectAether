@@ -7,6 +7,14 @@ mkdir -p save gamedata build textures
 # the player's settings: made from the defaults when missing, so an update leaves them alone
 [ -f settings.txt ] || cp setup/settings-default.txt settings.txt
 export LD_LIBRARY_PATH="$port/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" MESA_SHADER_CACHE_DISABLE=true
+if [ -f test-switches.txt ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "${line%$'\r'}" in
+      BIFROST_AFFINITY=0) export BIFROST_AFFINITY=0 ;;
+      BIFROST_AFFINITY=1) export BIFROST_AFFINITY=1 ;;
+    esac
+  done < test-switches.txt
+fi
 if [ ! -x build/aether-coo ] || ! cmp -s VERSION build/version; then
   rm -f build/status
   setsid bash setup/setup.sh "$port" >setup.log 2>&1 & pid=$!

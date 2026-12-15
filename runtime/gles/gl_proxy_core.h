@@ -6,6 +6,8 @@
 extern int px_on;
 #include "gl_proxy_present.h"
 int px_start(SDL_Window *w, SDL_GLContext c, const PxWindow *pw);
+/* BIFROST_AFFINITY: a thread that should not run on the GL thread's core calls this when it starts */
+void px_off_gl_core(void);
 unsigned long long px_wait_count(void);
 void px_report(void);
 GLenum px_glGetError(void);

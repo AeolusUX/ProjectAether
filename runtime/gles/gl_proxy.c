@@ -18,6 +18,8 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <sched.h>
+#include <dirent.h>
 #include "rt_gpu_hw.h"
 
 typedef struct { void (*run)(void *); uint32_t len, dlen; } PxHdr;
@@ -367,6 +369,36 @@ int bifrost_menu_show(const BifrostMenu *m) {
     return 1;
 }
 
+/* BIFROST_AFFINITY=1 (a test switch, off by default): the GL thread gets the last core to itself, and every other
+ * thread of the game the cores before it, so the driver's work is never queued behind the game's. Threads made
+ * later inherit the mask of the thread that makes them; the ones the GL thread makes leave its core themselves. */
+static int px_pinned;
+static cpu_set_t px_rest;
+void px_off_gl_core(void) {
+    if (px_pinned) sched_setaffinity(0, sizeof(px_rest), &px_rest);
+}
+static void px_pin_gl(void) {
+    const char *e = getenv("BIFROST_AFFINITY");
+    if (!e || atoi(e) <= 0) return;
+    const long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 3 || n > CPU_SETSIZE) { printf("[gpu] BIFROST_AFFINITY: %ld cores, left as they are\n", n); return; }
+    cpu_set_t gl;
+    CPU_ZERO(&gl); CPU_ZERO(&px_rest);
+    CPU_SET((int)n - 1, &gl);
+    for (int i = 0; i < (int)n - 1; i++) CPU_SET(i, &px_rest);
+    if (sched_setaffinity(0, sizeof(gl), &gl) != 0) { perror("[gpu] BIFROST_AFFINITY"); return; }
+    px_pinned = 1;
+    const pid_t self = (pid_t)syscall(SYS_gettid);
+    int moved = 0;
+    DIR *d = opendir("/proc/self/task");
+    for (struct dirent *de; d && (de = readdir(d));) {
+        const pid_t tid = (pid_t)atoi(de->d_name);
+        if (tid > 0 && tid != self && sched_setaffinity(tid, sizeof(px_rest), &px_rest) == 0) moved++;
+    }
+    if (d) closedir(d);
+    printf("[gpu] the GL thread has core %ld to itself; %d other threads on cores 0-%ld (BIFROST_AFFINITY)\n", n - 1, moved, n - 2);
+}
+
 /* A thread that builds shader programs in a context of its own, sharing nothing: the Mali driver takes about
  * 0.4 s for one, and the picture would stop for that long. fn leaves the program in the disk cache, *state
  * becomes 2 (built) or 3 (failed), and the caller loads it from there. */
@@ -381,6 +413,7 @@ static pthread_cond_t pb_c = PTHREAD_COND_INITIALIZER;
 static void *pb_thread(void *u) {
     (void)u;
     t_gl = 1;
+    px_off_gl_core();
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);  /* after the game's own threads */
     int ok = SDL_GL_MakeCurrent(NULL, pb_ctx);
     if (!ok) fprintf(stderr, "[gpu] shader thread: %s\n", SDL_GetError());
@@ -441,6 +474,7 @@ static void pb_stop(void) {
 static void *pt_thread(void *u) {
     (void)u;
     t_gl = 1;
+    px_off_gl_core();
     int ok = SDL_GL_MakeCurrent(px_win, pt_ctx);
     GLuint vao = 0;
     if (ok) {
@@ -634,6 +668,7 @@ static int px_started;
 static void *px_thread(void *u) {
     (void)u;
     t_gl = 1;
+    px_pin_gl();
     SDL_GL_MakeCurrent(px_win, px_ctx);
     pb_start();
     const char *pe = getenv("BIFROST_PRESENT_THREAD");

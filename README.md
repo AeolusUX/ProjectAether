@@ -130,6 +130,8 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 
 `port/ui/make-logo.ps1` draws the first-launch logo with a game's name under it.
 
+To try GL-thread affinity, put a line containing `BIFROST_AFFINITY=1` in `test-switches.txt` next to `play.sh`. It is off by default. On the R36S beach replay, affinity alone kept game speed near 100% at about 20 FPS, with fewer audio queue underruns and lower FPS than the baseline.
+
 ## What is in this repository
 
 | Folder | Contents |

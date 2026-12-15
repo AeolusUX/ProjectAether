@@ -1590,6 +1590,7 @@ static void hd_read_packed(struct HdJob *j) {
     j->data = d;
 }
 static void *hd_thread(void *u) {
+    px_off_gl_core();
     (void)u;
     enum { STEP = 1 << 20 };
     char *buf = hd_file ? NULL : malloc(STEP);
