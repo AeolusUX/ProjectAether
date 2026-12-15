@@ -144,6 +144,10 @@ The worker draws display lists and hands finished pictures to the window thread.
 
 On the R36S at 480×272 with live ALSA and reduced effects, the worker reached 19.11 FPS at 63.8% game speed with fixed pacing. The fixed baseline was 12.58–12.72 FPS at 42.6–42.9% speed. With adaptive pacing the worker reached 18.58 FPS at 93.0% game speed. This first-fight replay still had audio underruns and does not establish full-game or movie parity.
 
+### Optional Vulkan speed switches
+
+Set `GOW_VK_STATE_FILTER=1` to skip Vulkan state commands that repeat within a render pass. Set `GOW_VK_DIRECT_VERTS=1` to decode into mapped vertex upload storage, with the existing upload path as a fallback if it fills. Both switches default off. Each reduced CPU-side work in the R36S test. Individually, they stayed close to the 12.58–12.72 FPS fixed baseline. With both switches and the GE worker, the replay reached 19.81 FPS, compared with 19.11 FPS for the worker alone in one pair.
+
 ## First encounter on R36S
 
 Silent 480×272 replay of UCUS98653, 1,260 frames, Mali-G31 g29p1 on dArkOS. Times below use 37.0–41.5 s of guest time at pi_beach_00, before capture readbacks. Speed divides the guest time advanced by the wall time spent on those same frames. Each row is one run. Temperatures and game state varied.

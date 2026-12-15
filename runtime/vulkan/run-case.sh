@@ -70,7 +70,7 @@ if sudo -n awk 'NR>1 && $4=="y" {found=1} END {exit !found}' /sys/kernel/debug/d
     echo "audio_driver=$SDL_AUDIO_DRIVER"
     echo "vk_effect_mask=${GOW_VK_EFFECT_MASK:-0}"
     echo "vk_flip_vblanks=${GOW_VK_FLIP_VBLANKS:-1}"
-    echo "vk_ge_thread=${GOW_VK_GE_THREAD:-0}"
+    echo "vk_ge_thread=${GOW_VK_GE_THREAD:-0} vk_direct_verts=${GOW_VK_DIRECT_VERTS:-0} vk_state_filter=${GOW_VK_STATE_FILTER:-0}"
     echo "flip_vblanks=${BIFROST_FLIP_VBLANKS:-na}"
     printf 'runs=%s\n' "${GOW_M6_RUNS:-0}"
     printf 'backend=%s hw=%s direct=%s reuse=%s state=%s verify=%s\n' "$backend" "${GOW_M4_HW_VERTEX:-na}" "${GOW_M5_DIRECT_TARGET:-na}" "${GOW_M6_REUSE:-na}" "${GOW_M6_STATE:-na}" "${GOW_M6_VERIFY:-na}"

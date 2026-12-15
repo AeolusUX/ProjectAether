@@ -31,6 +31,8 @@ void rt_gpu_ge_wait_idle(void);
 void rt_gpu_ge_list_ran(uint32_t id);
 void rt_gpu_ge_note_list_time(uint64_t us);
 int rt_gpu_ge_frame_stats(uint64_t *ge_us, uint64_t *gpu_us, uint64_t *prims, uint64_t *verts);
+/* vertices first..first+count-1 of the same source, into out[0..count-1] */
+void rt_gpu_decode_hw_part(const GpuHwSrc *source, uint32_t first, uint32_t count, GpuHwVertex *out);
 void rt_gpu_draw_hw(const GpuDraw *draw, int cull, const float *parameters, uint32_t vectors,
                     const GpuHwSrc *source, uint32_t vertices, const uint32_t *indices, uint32_t count);
 

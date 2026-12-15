@@ -1383,6 +1383,72 @@ static bool can_sample_target(const GpuDraw *d, int read, int write, int x, int 
     return true;
 }
 
+/* GOW_VK_DIRECT_VERTS=1: decode hardware vertices straight into a mapped transfer buffer instead
+ * of g_hwverts, so upload_frame has no second copy of them to make. The buffer is mapped (cycled) at
+ * the first hardware draw after a submit. Vertices are decoded into a small cached scratch block
+ * first and copied out in order, because the mapped memory may be write-combined and the decoder
+ * writes one field at a time. When a frame needs more than the buffer holds, the rest of that
+ * frame goes to g_hwverts as before and the buffer is made larger before the next map. */
+#define HWV_CHUNK 256
+static int g_direct_verts = -1;
+static SDL_GPUTransferBuffer *g_hwv_tbuf;
+static GpuHwVertex *g_hwv_map;       /* mapped g_hwv_tbuf, or NULL */
+static size_t g_hwv_cap;             /* in vertices */
+static size_t g_hwv_direct;          /* vertices of this submit that are in g_hwv_map */
+static size_t g_hwv_want;            /* most vertices one submit needed */
+static int g_hwv_spill;              /* the rest of this submit goes to g_hwverts */
+static uint64_t g_hwv_spills, g_hwv_direct_total;
+
+static int direct_verts(const GpuHwSrc *source, uint32_t vertices) {
+    if (g_direct_verts < 0) {
+        const char *e = getenv("GOW_VK_DIRECT_VERTS");
+        g_direct_verts = e && !strcmp(e, "1");
+        if (g_direct_verts) puts("[gpu] hardware vertices decoded straight into the upload buffer");
+    }
+    if (!g_direct_verts || g_hwv_spill) return 0;
+    const size_t need = g_nhwverts + vertices;
+    if (!g_hwv_map) {
+        if (g_nhwverts) { g_hwv_spill = 1; return 0; }  /* earlier draws of this submit are in g_hwverts */
+        size_t want = need > g_hwv_want ? need : g_hwv_want;
+        if (want < 16384) want = 16384;
+        if (want > g_hwv_cap) {
+            if (g_hwv_tbuf) SDL_ReleaseGPUTransferBuffer(g_dev, g_hwv_tbuf);
+            g_hwv_cap = want + want / 2;
+            SDL_GPUTransferBufferCreateInfo ti = { SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, (Uint32)(g_hwv_cap * sizeof(GpuHwVertex)), 0 };
+            g_hwv_tbuf = SDL_CreateGPUTransferBuffer(g_dev, &ti);
+            if (!g_hwv_tbuf) { g_hwv_cap = 0; g_hwv_spill = 1; return 0; }
+        }
+        g_hwv_map = SDL_MapGPUTransferBuffer(g_dev, g_hwv_tbuf, true);
+        if (!g_hwv_map) { g_hwv_spill = 1; return 0; }
+    }
+    if (need > g_hwv_cap) {
+        g_hwv_spill = 1;
+        g_hwv_spills++;
+        return 0;
+    }
+    static GpuHwVertex scratch[HWV_CHUNK];
+    GpuHwVertex *dst = g_hwv_map + g_nhwverts;
+    const float id = (float)g_last_hwblock;
+    for (uint32_t first = 0; first < vertices; first += HWV_CHUNK) {
+        const uint32_t n = vertices - first < HWV_CHUNK ? vertices - first : HWV_CHUNK;
+        rt_gpu_decode_hw_part(source, first, n, scratch);
+        for (uint32_t i = 0; i < n; ++i) scratch[i].id = id;
+        memcpy(dst + first, scratch, n * sizeof(GpuHwVertex));
+    }
+    g_hwv_direct = need;
+    g_hwv_direct_total += vertices;
+    return 1;
+}
+
+/* unmaps the direct vertex buffer before a copy pass reads it; returns its vertex count */
+static size_t direct_verts_unmap(void) {
+    if (!g_hwv_map) return 0;
+    SDL_UnmapGPUTransferBuffer(g_dev, g_hwv_tbuf);
+    g_hwv_map = NULL;
+    if (g_nhwverts > g_hwv_want) g_hwv_want = g_nhwverts;
+    return g_hwv_direct;
+}
+
 static void append_hw(const GpuDraw *d, Target *t, int ox, int oy, SDL_Rect sc,
                       const float *parameters, uint32_t vectors, const GpuHwSrc *source,
                       uint32_t vertices, const uint32_t *indices, uint32_t n) {
@@ -1415,10 +1481,14 @@ static void append_hw(const GpuDraw *d, Target *t, int ox, int oy, SDL_Rect sc,
     g_last_revision = source->revision;
     g_last_ox = ox;
     g_last_oy = oy;
-    grow((void **)&g_hwverts, &g_hwvcap, g_nhwverts + vertices, sizeof(GpuHwVertex));
-    GpuHwVertex *out = g_hwverts + g_nhwverts;
-    rt_gpu_decode_hw(source, vertices, out);
-    for (uint32_t i = 0; i < vertices; ++i) out[i].id = (float)g_last_hwblock;
+    if (!direct_verts(source, vertices)) {
+        /* with GOW_VK_DIRECT_VERTS, g_hwverts only holds what did not fit in the mapped buffer */
+        const size_t base = g_nhwverts - g_hwv_direct;
+        grow((void **)&g_hwverts, &g_hwvcap, base + vertices, sizeof(GpuHwVertex));
+        GpuHwVertex *out = g_hwverts + base;
+        rt_gpu_decode_hw(source, vertices, out);
+        for (uint32_t i = 0; i < vertices; ++i) out[i].id = (float)g_last_hwblock;
+    }
     grow((void **)&g_hwindices, &g_hwicap, g_nhwindices + n, sizeof(uint32_t));
     for (uint32_t i = 0; i < n; ++i) g_hwindices[g_nhwindices + i] = (uint32_t)g_nhwverts + indices[i];
     g_nhwverts += vertices;
@@ -1752,15 +1822,18 @@ static void reserve_hw_buffer(SDL_GPUBuffer **buffer, uint32_t *capacity, uint32
 
 static void upload_frame(SDL_GPUCommandBuffer *cmd) {
     uint32_t vbytes = (uint32_t)(g_nverts * sizeof(GpuVertex));
-    uint32_t hw_vertex_bytes = (uint32_t)(g_nhwverts * sizeof(GpuHwVertex));
+    /* GOW_VK_DIRECT_VERTS: the first direct_bytes are already in g_hwv_tbuf, the rest in g_hwverts */
+    const uint32_t direct_bytes = (uint32_t)(direct_verts_unmap() * sizeof(GpuHwVertex));
+    const uint32_t all_hw_vertex_bytes = (uint32_t)(g_nhwverts * sizeof(GpuHwVertex));
+    uint32_t hw_vertex_bytes = all_hw_vertex_bytes - direct_bytes;  /* the part staged in g_tbuf */
     uint32_t hw_index_bytes = (uint32_t)(g_nhwindices * sizeof(uint32_t));
     uint32_t hw_param_bytes = (uint32_t)(g_nhwparams * sizeof(float));
     uint32_t hw_index_offset = vbytes + hw_vertex_bytes;
     uint32_t hw_param_offset = hw_index_offset + hw_index_bytes;
     g_voff = (uint32_t)((hw_param_offset + hw_param_bytes + 511) & ~511u);
     uint32_t total = g_voff + (uint32_t)g_upsize;
-    if (!total) return;
-    if (total > g_tbuf_size) {
+    if (!total && !direct_bytes) return;
+    if (total && total > g_tbuf_size) {
         if (g_tbuf) SDL_ReleaseGPUTransferBuffer(g_dev, g_tbuf);
         g_tbuf_size = total + total / 2;
         SDL_GPUTransferBufferCreateInfo ti = { SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, g_tbuf_size, 0 };
@@ -1774,34 +1847,49 @@ static void upload_frame(SDL_GPUCommandBuffer *cmd) {
         g_vbuf = SDL_CreateGPUBuffer(g_dev, &bi);
         if (!g_vbuf) gpu_out_of_memory("creating the vertex buffer");
     }
-    if (hw_vertex_bytes) {
-        reserve_hw_buffer(&g_hw_vbuf, &g_hw_vsize, hw_vertex_bytes, SDL_GPU_BUFFERUSAGE_VERTEX);
+    if (all_hw_vertex_bytes) {
+        reserve_hw_buffer(&g_hw_vbuf, &g_hw_vsize, all_hw_vertex_bytes, SDL_GPU_BUFFERUSAGE_VERTEX);
         reserve_hw_buffer(&g_hw_ibuf, &g_hw_isize, hw_index_bytes, SDL_GPU_BUFFERUSAGE_INDEX);
         reserve_hw_buffer(&g_hw_pbuf, &g_hw_psize, hw_param_bytes, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
     }
-    uint8_t *p = SDL_MapGPUTransferBuffer(g_dev, g_tbuf, true);
-    static long fail_at = -2;  /* RT_GPU_FAIL_AT=N: the map fails at frame N, to test this path */
-    if (fail_at == -2) { const char *e = getenv("RT_GPU_FAIL_AT"); fail_at = e ? atol(e) : -1; }
-    if (fail_at >= 0 && (long)g_frame == fail_at) p = NULL;
-    if (!p) gpu_out_of_memory("mapping the upload buffer");
-    if (vbytes) memcpy(p, g_verts, vbytes);
-    if (hw_vertex_bytes) {
-        memcpy(p + vbytes, g_hwverts, hw_vertex_bytes);
-        memcpy(p + hw_index_offset, g_hwindices, hw_index_bytes);
-        memcpy(p + hw_param_offset, g_hwparams, hw_param_bytes);
+    if (total) {
+        uint8_t *p = SDL_MapGPUTransferBuffer(g_dev, g_tbuf, true);
+        static long fail_at = -2;  /* RT_GPU_FAIL_AT=N: the map fails at frame N, to test this path */
+        if (fail_at == -2) { const char *e = getenv("RT_GPU_FAIL_AT"); fail_at = e ? atol(e) : -1; }
+        if (fail_at >= 0 && (long)g_frame == fail_at) p = NULL;
+        if (!p) gpu_out_of_memory("mapping the upload buffer");
+        if (vbytes) memcpy(p, g_verts, vbytes);
+        if (hw_vertex_bytes) memcpy(p + vbytes, g_hwverts, hw_vertex_bytes);
+        if (all_hw_vertex_bytes) {
+            memcpy(p + hw_index_offset, g_hwindices, hw_index_bytes);
+            memcpy(p + hw_param_offset, g_hwparams, hw_param_bytes);
+        }
+        if (g_upsize) memcpy(p + g_voff, g_upbytes, g_upsize);
+        SDL_UnmapGPUTransferBuffer(g_dev, g_tbuf);
     }
-    if (g_upsize) memcpy(p + g_voff, g_upbytes, g_upsize);
-    SDL_UnmapGPUTransferBuffer(g_dev, g_tbuf);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     if (vbytes) {
         SDL_GPUTransferBufferLocation src = { g_tbuf, 0 };
         SDL_GPUBufferRegion dst = { g_vbuf, 0, vbytes };
         SDL_UploadToGPUBuffer(cp, &src, &dst, true);
     }
-    if (hw_vertex_bytes) {
-        SDL_GPUTransferBufferLocation source[] = { {g_tbuf, vbytes}, {g_tbuf, hw_index_offset}, {g_tbuf, hw_param_offset} };
-        SDL_GPUBufferRegion target[] = { {g_hw_vbuf, 0, hw_vertex_bytes}, {g_hw_ibuf, 0, hw_index_bytes}, {g_hw_pbuf, 0, hw_param_bytes} };
-        for (int i = 0; i < 3; ++i) SDL_UploadToGPUBuffer(cp, source + i, target + i, true);
+    if (all_hw_vertex_bytes) {
+        /* only the first upload into g_hw_vbuf may cycle it: a second cycle would drop the first */
+        bool cycle_vbuf = true;
+        if (direct_bytes) {
+            SDL_GPUTransferBufferLocation src = { g_hwv_tbuf, 0 };
+            SDL_GPUBufferRegion dst = { g_hw_vbuf, 0, direct_bytes };
+            SDL_UploadToGPUBuffer(cp, &src, &dst, true);
+            cycle_vbuf = false;
+        }
+        if (hw_vertex_bytes) {
+            SDL_GPUTransferBufferLocation src = { g_tbuf, vbytes };
+            SDL_GPUBufferRegion dst = { g_hw_vbuf, direct_bytes, hw_vertex_bytes };
+            SDL_UploadToGPUBuffer(cp, &src, &dst, cycle_vbuf);
+        }
+        SDL_GPUTransferBufferLocation source[] = { {g_tbuf, hw_index_offset}, {g_tbuf, hw_param_offset} };
+        SDL_GPUBufferRegion target[] = { {g_hw_ibuf, 0, hw_index_bytes}, {g_hw_pbuf, 0, hw_param_bytes} };
+        for (int i = 0; i < 2; ++i) SDL_UploadToGPUBuffer(cp, source + i, target + i, true);
     }
     for (size_t i = 0; i < g_nups; i++) {
         SDL_GPUTextureTransferInfo src = { g_tbuf, g_voff + g_ups[i].offset, (Uint32)g_ups[i].w, (Uint32)g_ups[i].h };
@@ -1895,8 +1983,34 @@ static void plan_resolves(void) {
     for (int i = 0; i < g_ntargets; i++) if (open[i] >= 0) g_cmds[open[i]].resolve = 1;
 }
 
+/* GOW_VK_STATE_FILTER=1: skip scissor, blend constant, stencil reference, sampler and fragment
+ * uniform calls that repeat the previous draw's value inside the same render pass. A uniform push
+ * makes SDL write a new ring slot and rebind the descriptor set with new dynamic offsets on the next
+ * draw, so most of the saving is there. SDL sets its own defaults at each pass begin, so the cache
+ * is cleared there too. Dynamic state survives pipeline binds (all SDL pipelines declare the same
+ * dynamic state), and SDL rebinds the current uniform offsets after a pipeline bind. */
+static int g_state_filter = -1;
+static uint64_t g_sf_skipped_uniforms, g_sf_skipped_state;
+typedef struct {
+    int valid;
+    SDL_Rect sc;
+    SDL_FColor blend;
+    int stencil_ref;               /* -1: not set in this pass */
+    SDL_GPUTexture *tex;
+    SDL_GPUSampler *sampler;
+    size_t usize;
+    FragU fu;
+} DrawState;
+
 static void render_frame(SDL_GPUCommandBuffer *cmd) {
     plan_resolves();
+    if (g_state_filter < 0) {
+        const char *e = getenv("GOW_VK_STATE_FILTER");
+        g_state_filter = e && !strcmp(e, "1");
+        if (g_state_filter) puts("[gpu] per-draw state filter enabled");
+    }
+    DrawState ds;
+    memset(&ds, 0, sizeof(ds));
     SDL_GPURenderPass *pass = NULL;
     int cur_t = -1, cur_pipe = -1, cur_indexed = -1, s = 1;
     for (size_t i = 0; i < g_ncmds; i++) {
@@ -1943,6 +2057,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
             cur_t = c->target;
             cur_pipe = -1;
             cur_indexed = -1;
+            ds.valid = 0;
             g_st.passes++;
         }
         if (c->pipe != cur_pipe) {
@@ -1960,13 +2075,41 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
             cur_indexed = c->indexed;
         }
         SDL_Rect sc = { c->scissor.x * s, c->scissor.y * s, c->scissor.w * s, c->scissor.h * s };
-        SDL_SetGPUScissor(pass, &sc);
-        SDL_SetGPUBlendConstants(pass, c->blend_const);
-        if (c->stencil) SDL_SetGPUStencilReference(pass, (Uint8)c->stencil_ref);
         SDL_GPUTextureSamplerBinding tb = { c->tex ? c->tex : g_white, c->sampler };
-        SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
         const size_t uniforms = (g_pipes[c->pipe].key & DIRECT_PIPE) ? sizeof(c->fu) : offsetof(FragU, region);
-        SDL_PushGPUFragmentUniformData(cmd, 0, &c->fu, (Uint32)uniforms);
+        if (!g_state_filter) {
+            SDL_SetGPUScissor(pass, &sc);
+            SDL_SetGPUBlendConstants(pass, c->blend_const);
+            if (c->stencil) SDL_SetGPUStencilReference(pass, (Uint8)c->stencil_ref);
+            SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
+            SDL_PushGPUFragmentUniformData(cmd, 0, &c->fu, (Uint32)uniforms);
+        } else {
+            if (!ds.valid || memcmp(&ds.sc, &sc, sizeof(sc))) {
+                SDL_SetGPUScissor(pass, &sc);
+                ds.sc = sc;
+            } else g_sf_skipped_state++;
+            if (!ds.valid || memcmp(&ds.blend, &c->blend_const, sizeof(ds.blend))) {
+                SDL_SetGPUBlendConstants(pass, c->blend_const);
+                ds.blend = c->blend_const;
+            } else g_sf_skipped_state++;
+            if (c->stencil) {
+                if (!ds.valid || ds.stencil_ref != c->stencil_ref) {
+                    SDL_SetGPUStencilReference(pass, (Uint8)c->stencil_ref);
+                    ds.stencil_ref = c->stencil_ref;
+                } else g_sf_skipped_state++;
+            } else if (!ds.valid) ds.stencil_ref = -1;
+            if (!ds.valid || ds.tex != tb.texture || ds.sampler != tb.sampler) {
+                SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
+                ds.tex = tb.texture;
+                ds.sampler = tb.sampler;
+            }
+            if (!ds.valid || ds.usize != uniforms || memcmp(&ds.fu, &c->fu, uniforms)) {
+                SDL_PushGPUFragmentUniformData(cmd, 0, &c->fu, (Uint32)uniforms);
+                ds.usize = uniforms;
+                memcpy(&ds.fu, &c->fu, uniforms);
+            } else g_sf_skipped_uniforms++;
+            ds.valid = 1;
+        }
         if (c->indexed) SDL_DrawGPUIndexedPrimitives(pass, c->count, 1, c->first, 0, 0);
         else SDL_DrawGPUPrimitives(pass, c->count, 1, c->first, 0);
     }
@@ -1976,6 +2119,8 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
 static void reset_recorded(void) {
     g_nverts = 0;
     g_nhwverts = g_nhwindices = g_nhwparams = 0;
+    g_hwv_direct = 0;
+    g_hwv_spill = 0;
     g_last_hwblock = g_last_hwsize = 0;
     g_ncmds = 0;
     g_nups = 0;
@@ -2641,6 +2786,12 @@ static void report_impl(void) {
         printf("[gpu] swapchain acquire: %.2f ms on average, %.2f ms at most, %llu frames over 4 ms\n",
                g_st.acquire_ns / 1e6 / (double)(g_st.frames ? g_st.frames : 1), g_st.acquire_max / 1e6,
                (unsigned long long)g_st.acquire_slow);
+    if (g_direct_verts > 0)
+        printf("[gpu] direct vertices: %llu decoded into the upload buffer, %llu submits overflowed it (buffer %llu vertices)\n",
+               (unsigned long long)g_hwv_direct_total, (unsigned long long)g_hwv_spills, (unsigned long long)g_hwv_cap);
+    if (g_state_filter > 0)
+        printf("[gpu] state filter: %llu fragment uniform pushes and %llu scissor, blend or stencil calls skipped\n",
+               (unsigned long long)g_sf_skipped_uniforms, (unsigned long long)g_sf_skipped_state);
     if (getenv("RT_GPU_TRACE_RTT"))
         for (int i = 0; i < g_ntargets; i++) {
             const Target *t = &g_targets[i];
@@ -2699,6 +2850,9 @@ static void shutdown_impl(void) {
                          (unsigned long long)g_hwdraws, (unsigned long long)g_hwvertices,
                          (unsigned long long)g_hwindex_count, (unsigned long long)g_hwblocks);
     free(g_hwverts); free(g_hwindices); free(g_hwparams);
+    if (g_hwv_map) { SDL_UnmapGPUTransferBuffer(g_dev, g_hwv_tbuf); g_hwv_map = NULL; }
+    if (g_hwv_tbuf) SDL_ReleaseGPUTransferBuffer(g_dev, g_hwv_tbuf);
+    g_hwv_tbuf = NULL; g_hwv_cap = 0;
     if (g_tbuf) SDL_ReleaseGPUTransferBuffer(g_dev, g_tbuf);
     SDL_ReleaseGPUShader(g_dev, g_vs);
     SDL_ReleaseGPUShader(g_dev, g_fs);

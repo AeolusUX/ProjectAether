@@ -2028,6 +2028,10 @@ void rt_gpu_decode_hw(const GpuHwSrc *source, uint32_t count, GpuHwVertex *out) 
     decode_hw_range(source->fmt, source->data, 0, count - 1, out);
 }
 
+void rt_gpu_decode_hw_part(const GpuHwSrc *source, uint32_t first, uint32_t count, GpuHwVertex *out) {
+    decode_hw_range(source->fmt, source->data, first, first + count - 1, out);
+}
+
 static uint32_t pack_hash_run(const uint8_t *p, uint32_t size) {
     uint32_t check = 0;
     if (((uintptr_t)p & 15) == 0 && (size & 63) == 0) {
