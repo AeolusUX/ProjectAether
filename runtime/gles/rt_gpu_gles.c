@@ -2337,9 +2337,9 @@ static void draw_log(const GpuDraw *d, const GpuVertex *v, uint32_t n, int hw) {
         if (!(d->textured && d->tex_target) && (d->fb_addr & 0x1FFFFF) % 0x8C000 == 0 && d->fb_stride == 512) return;
         float a0 = 1e9f, b0 = 1e9f, a1 = -1e9f, b1 = -1e9f;
         for (uint32_t i = 0; v && i < n; i++) { a0 = fminf(a0, v[i].x); a1 = fmaxf(a1, v[i].x); b0 = fminf(b0, v[i].y); b1 = fmaxf(b1, v[i].y); }
-        printf("[fxlog] %u #%u fb %08X/%u f%u <- %s%08X/%u %dx%d n %u box %.0f,%.0f-%.0f,%.0f sc %d,%d-%d,%d blend %d %d/%d col %02X%02X%02X%02X %s%s\n", lfr, k, d->fb_addr, d->fb_stride, d->fb_fmt,
+        printf("[fxlog] %u #%u fb %08X/%u f%u <- %s%08X/%u %dx%d n %u box %.0f,%.0f-%.0f,%.0f sc %d,%d-%d,%d blend %d %d/%d eq %d fix %06X %06X tf %X uv %.3f,%.3f-%.3f,%.3f col %02X%02X%02X%02X %s%s\n", lfr, k, d->fb_addr, d->fb_stride, d->fb_fmt,
                d->textured ? d->tex_target ? "T" : "t" : "-", d->textured ? d->tex_addr : 0, d->textured ? d->tex_pitch : 0, d->textured ? d->tex_w : 0, d->textured ? d->tex_h : 0,
-               n, a0, b0, a1, b1, d->sx1, d->sy1, d->sx2, d->sy2, d->blend, d->bsrc, d->bdst, v ? v[0].c0[0] : 0, v ? v[0].c0[1] : 0, v ? v[0].c0[2] : 0, v ? v[0].c0[3] : 0, hw ? "hw " : "", d->flags & GPU_F_CLEAR ? "clear" : "");
+               n, a0, b0, a1, b1, d->sx1, d->sy1, d->sx2, d->sy2, d->blend, d->bsrc, d->bdst, d->beq, d->fixa & 0xFFFFFF, d->fixb & 0xFFFFFF, d->texfunc, v ? v[0].s : 0, v ? v[0].t : 0, v && n > 1 ? v[n - 1].s : 0, v && n > 1 ? v[n - 1].t : 0, v ? v[0].c0[0] : 0, v ? v[0].c0[1] : 0, v ? v[0].c0[2] : 0, v ? v[0].c0[3] : 0, hw ? "hw " : "", d->flags & GPU_F_CLEAR ? "clear" : "");
         return;
     }
     int clr = (d->flags & GPU_F_CLEAR) != 0;
@@ -2512,6 +2512,96 @@ static void draw_impl(const GpuDraw *d, const GpuVertex *v, uint32_t n) {
         }
     }
 }
+/* The lighter glow (the setting glow=subtle; BIFROST_GLOW_LIGHT=0 or 1 overrides it in tests): the game makes its glow in seven steps through three small
+ * pictures and leaves the screen's picture for them. This makes about the same sum in two: a quarter-size copy
+ * of the picture at the game's strength, then that copy softened as it is added back. */
+static const char k_glow_dn_fs[] =
+    "#version 300 es\n"
+    "precision mediump float; out vec4 o; uniform sampler2D u_tex; uniform highp vec2 u_px; uniform vec3 u_k;\n"
+    "void main() {\n"
+    "  highp vec2 c = gl_FragCoord.xy * 4.0 * u_px;\n"
+    "  vec3 s = min(texture(u_tex, c + vec2(-1.0, -1.0) * u_px).rgb * u_k, 1.0) + min(texture(u_tex, c + vec2(1.0, -1.0) * u_px).rgb * u_k, 1.0) +\n"
+    "           min(texture(u_tex, c + vec2(-1.0, 1.0) * u_px).rgb * u_k, 1.0) + min(texture(u_tex, c + vec2(1.0, 1.0) * u_px).rgb * u_k, 1.0);\n"
+    "  o = vec4(s * 0.25, 1.0);\n"
+    "}\n";
+static const char k_glow_up_fs[] =
+    "#version 300 es\n"
+    "precision mediump float; out vec4 o; uniform sampler2D u_tex; uniform highp vec2 u_px, u_lpx;\n"
+    "void main() {\n"
+    "  highp vec2 c = gl_FragCoord.xy * u_px, d = 1.5 * u_lpx;\n"
+    "  vec3 wide = texture(u_tex, c + vec2(-d.x, -d.y)).rgb + texture(u_tex, c + vec2(d.x, -d.y)).rgb +\n"
+    "              texture(u_tex, c + vec2(-d.x, d.y)).rgb + texture(u_tex, c + vec2(d.x, d.y)).rgb;\n"
+    "  o = vec4(0.556 * texture(u_tex, c).rgb + 0.111 * wide, 0.0);\n"
+    "}\n";
+static GLuint g_glp_dn, g_glp_up, g_glw_tex, g_glw_fbo;
+static GLint g_glp_dn_px, g_glp_dn_k, g_glp_up_px, g_glp_up_lpx;
+static float g_glow_k[3];  /* the strength the game copies the picture with this frame: its steps B = S * fixa + B * fixb, folded */
+static uint64_t g_glow_kf;
+static int g_glw_w, g_glw_h;
+volatile int bifrost_glow_light;
+static int glow_light_on(void) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("BIFROST_GLOW_LIGHT"); env = e ? atoi(e) : -1; }
+    return env >= 0 ? env : bifrost_glow_light;
+}
+static void glow_light(const GpuDraw *d) {
+    int ox, oy;
+    const int ti = target_for_draw(d->fb_addr, d->fb_stride * 4, 4, (int)d->fb_fmt, &ox, &oy);
+    Target *t = &g_targets[ti];
+    fill_now(t);
+    flush();
+    const int w = (t->pw + 3) / 4, h = (t->ph + 3) / 4;
+    if (!g_glp_dn) {
+        g_glp_dn = link_program(k_copy_vs, k_glow_dn_fs);
+        g_glp_up = link_program(k_copy_vs, k_glow_up_fs);
+        use_prog(g_glp_dn); glUniform1i(glGetUniformLocation(g_glp_dn, "u_tex"), 0); g_glp_dn_px = glGetUniformLocation(g_glp_dn, "u_px"); g_glp_dn_k = glGetUniformLocation(g_glp_dn, "u_k");
+        use_prog(g_glp_up); glUniform1i(glGetUniformLocation(g_glp_up, "u_tex"), 0);
+        g_glp_up_px = glGetUniformLocation(g_glp_up, "u_px"); g_glp_up_lpx = glGetUniformLocation(g_glp_up, "u_lpx");
+    }
+    if (w != g_glw_w || h != g_glw_h) {
+        if (g_glw_fbo) { glDeleteFramebuffers(1, &g_glw_fbo); glDeleteTextures(1, &g_glw_tex); g_bound_fbo = -1; }
+        g_glw_w = w; g_glw_h = h;
+        glGenTextures(1, &g_glw_tex);
+        glBindTexture(GL_TEXTURE_2D, g_glw_tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glGenFramebuffers(1, &g_glw_fbo);
+        bind_fb(g_glw_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_glw_tex, 0);
+    }
+    bind_fb(g_glw_fbo);
+    set_vp(0, 0, w, h);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    use_prog(g_glp_dn);
+    glUniform2f(g_glp_dn_px, 1.0f / (float)t->pw, 1.0f / (float)t->ph);
+    glUniform3fv(g_glp_dn_k, 1, g_glow_k);  /* glUniform3f is not passed to the GL thread */
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, t->tex);
+    glBindSampler(0, g_linear);
+    glBindVertexArray(g_empty_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    bind_pass(t, 0);
+    set_vp(0, 0, t->pw, t->ph);
+    glEnable(GL_SCISSOR_TEST);
+    scissor(t, ox, oy, DISP_W, DISP_H);
+    glEnable(GL_BLEND);
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    use_prog(g_glp_up);
+    glUniform2f(g_glp_up_px, 1.0f / (float)t->pw, 1.0f / (float)t->ph);
+    glUniform2f(g_glp_up_lpx, 1.0f / (float)w, 1.0f / (float)h);
+    glBindTexture(GL_TEXTURE_2D, g_glw_tex);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    mark_written(t, ox, oy, ox + DISP_W, oy + DISP_H);
+    t->drawn_frame = g_frame;
+    t->version++;
+    g_st.gl_draws += 2;
+    check_gl("lighter glow");
+}
 /* The game's two full-screen effects, every frame: it copies the picture into a 240x136 buffer and lays
  * that back over the screen as 256 wobbling tiles (the blur), then takes the bright parts of the picture
  * into the same buffer, softens them and adds them (the glow). bifrost_fx_off: 1 no blur, 2 no glow, 3 neither. */
@@ -2528,6 +2618,23 @@ static int fx_left_out(const GpuDraw *d) {
     static uint64_t lf;
     if (lg < 0) lg = getenv("BIFROST_FXLOG") != NULL;
     if (lg && to && stage == 1 && lf != g_frame) { lf = g_frame; printf("[blur] %llu %06X %06X\n", (unsigned long long)g_frame, d->fixa & 0xFFFFFF, d->fixb & 0xFFFFFF); }
+    if (stage == 2 && !(off & 2) && glow_light_on()) {  /* the lighter glow: in place of all of the game's steps */
+        if (!to && from && d->tex_w == 512 && d->blend && d->bsrc == 10 && d->bdst == 10 && d->beq == 0) {
+            static uint64_t lastab;  /* each step is drawn in strips: count a step once */
+            const uint64_t ab = (uint64_t)(d->fixa & 0xFFFFFF) << 24 | (d->fixb & 0xFFFFFF);
+            if (g_glow_kf != g_frame) { g_glow_kf = g_frame; g_glow_k[0] = g_glow_k[1] = g_glow_k[2] = 0; lastab = ~0ull; }
+            if (ab == lastab) goto counted;
+            lastab = ab;
+            float a[3], b[3];
+            color3(d->fixa, a); color3(d->fixb, b);
+            for (int c = 0; c < 3; c++) g_glow_k[c] = g_glow_k[c] * b[c] + a[c];
+        counted:;
+        }
+        static uint64_t done;
+        if (to && done != g_frame) { done = g_frame; glow_light(d); }
+        return 1;
+    }
+    if (stage == 1 && !to && (off & 1) && glow_light_on()) return 1;  /* without the blur its copy is not used */
     if (!off || !stage) return 0;
     if (off == 3) return 1;
     return off == 1 ? to && stage == 1 : stage == 2;

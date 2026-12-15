@@ -636,7 +636,7 @@ static int s_fps, s_shadows = 1, s_blur = 1, s_glow = 1, s_smoke, s_res, s_smoot
 enum { NBTN = 7, B_FAST = 6 };  /* Cross to R of the game, and fast forward */
 static int normal_btn(int i) { return i == B_FAST ? 7 : i; }  /* r2 */
 static int s_btn[NBTN];
-static const char *const o_onoff[] = { "off", "on" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "1024x580", "1280x725" },
+static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off", "subtle", "full" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "1024x580", "1280x725" },
     *const o_volume[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
     *const o_btn[] = { "bottom", "right", "left", "top", "l1", "r1", "l2", "r2", "l3", "r3" };
 static int g_btn_pad[10];  /* the gamepad button behind each o_btn: the face buttons are where --controls has Cross, Circle, Square, Triangle */
@@ -650,7 +650,7 @@ static const struct { const char *name, *label, *about; int *value; const char *
     { "hd_textures", "HD textures", "The texture pack in the textures folder, if there is one: on or off", &s_hd, o_onoff, 2 },
     { "shadows", "Shadows", "The shadows of characters on the ground: on or off", &s_shadows, o_onoff, 2 },
     { "blur", "Blur", "The soft blur the game lays over its picture: on or off", &s_blur, o_onoff, 2 },
-    { "glow", "Glow", "The soft golden glow around bright places: on or off. Off is faster and darker", &s_glow, o_onoff, 2 },
+    { "glow", "Atmospheric glow", "The golden glow around bright places. Subtle looks nearly like full and is faster. Off is fastest and darker", &s_glow, o_glow, 3 },
     { "smoke", "Smoke and dust", "thin: less of the thick smoke and dust, where they slow the game down. full: all of it", &s_smoke, o_smoke, 2 },
     { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
 #define BTN(i, n, l) { "button_" n, l, "The button for " l ": bottom, right, left, top, l1, r1, l2, r2, l3 or r3", &s_btn[i], o_btn, 10 }
@@ -659,12 +659,13 @@ static const struct { const char *name, *label, *about; int *value; const char *
 enum { NSET = sizeof(k_settings) / sizeof(k_settings[0]), NMAIN = NSET - NBTN, NPERF = 6, NTOP = NMAIN - NPERF };  /* the pages: up to NTOP, Performance up to NMAIN, Buttons */
 static int g_btn_set;  /* the buttons come from the settings */
 static void apply_settings(void) {
-    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_smoke, bifrost_hd_on;
+    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_glow_light, bifrost_smoke, bifrost_hd_on;
     void bifrost_set_volume(int percent);
     bifrost_osd_on = s_fps;
     bifrost_shadows = s_shadows;
     bifrost_smooth = s_smooth;
     bifrost_fx_off = !s_blur | !s_glow << 1;
+    bifrost_glow_light = s_glow == 1;
     bifrost_smoke = s_smoke;
     bifrost_hd_on = s_hd;
     bifrost_res_w = (const int[]){ 480, 640, 1024, 1280 }[s_res & 3];
@@ -687,6 +688,7 @@ static int setting_line(const char *line, int *v) {
         *v = -1;
         for (int k = 0; k < k_settings[i].nopt; k++) if (!strcmp(eq, k_settings[i].opt[k])) *v = k;
         if (k_settings[i].opt == o_onoff && *v < 0) *v = !strcmp(eq, "1") || !strcmp(eq, "yes") || !strcmp(eq, "true");
+        if (k_settings[i].opt == o_glow && *v < 0 && (!strcmp(eq, "on") || !strcmp(eq, "lighter"))) *v = 1;  /* "on" from before there were three */
         if (k_settings[i].opt == o_volume && *v < 0 && *eq >= '0' && *eq <= '9') { *v = (atoi(eq) + 5) / 10; if (*v > 10) *v = 10; }
         return i;
     }

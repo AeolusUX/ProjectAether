@@ -10,8 +10,9 @@ shadows=off
 # The soft blur the game lays over its picture: on or off
 blur=on
 
-# The soft golden glow around bright places: on or off. Off is faster, and the picture is darker
-glow=on
+# The soft golden glow around bright places: off, subtle or full. Subtle looks nearly the same as full
+# and is faster; off is fastest, and the picture is darker
+glow=subtle
 
 # thin: less of the thick smoke and dust, where they slow the game down. full: all of it
 smoke=thin
