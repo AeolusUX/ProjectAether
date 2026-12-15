@@ -39,6 +39,8 @@ void px_glClearStencil(GLint s);
 #define glClearStencil px_glClearStencil
 void px_glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
 #define glColorMask px_glColorMask
+void px_glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments);
+#define glInvalidateFramebuffer px_glInvalidateFramebuffer
 void px_glCompileShader(GLuint shader);
 #define glCompileShader px_glCompileShader
 void px_glCullFace(GLenum mode);

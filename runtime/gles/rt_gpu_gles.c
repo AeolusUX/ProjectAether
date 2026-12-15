@@ -119,6 +119,7 @@ typedef struct {
     uint64_t drawn_frame;
     uint64_t zc_frame, zc_part;  /* the last frame in which the game cleared the whole screen's depth, and the one zc_rows counts for */
     float zc_rows, zc_val;
+    int z_dropped;             /* BIFROST_INVALIDATE: its depth was not kept at the end of the frame, so its next frame clears it first */
     uint64_t mem_hash;
     int stencil_dirty;
     int sval_n;                /* the values its stencil can hold besides 0; -1: any */
@@ -329,7 +330,7 @@ static uint64_t g_frame;
 static int g_xfer_gpu;
 static struct {
     uint64_t frames, draws, merged, gl_draws, verts, uploads, upload_bytes, targets, snapshots, target_uploads, gpu_copies, readbacks,
-        resolves, fills, swap_ns, swap_max, gl_errors, direct, flush_ns, copy_ns, resolve_ns, draw_ns, upload_ns, drawcall_ns, seg_ns[5], splits, par_reused, programs, skipped, fx_skipped, hw_draws, hw_batches, hw_verts, state_cached;
+        resolves, fills, z_dropped, swap_ns, swap_max, gl_errors, direct, flush_ns, copy_ns, resolve_ns, draw_ns, upload_ns, drawcall_ns, seg_ns[5], splits, par_reused, programs, skipped, fx_skipped, hw_draws, hw_batches, hw_verts, state_cached;
 } g_st;
 
 static void grow(void **p, size_t *cap, size_t need, size_t elem) {
@@ -2356,10 +2357,16 @@ static void draw_log(const GpuDraw *d, const GpuVertex *v, uint32_t n, int hw) {
  * frames old, as old as the picture under them: they kept the sky off exactly the moving things of that
  * picture, which stayed on screen as ghosts. So when the game clears the whole depth buffer every frame,
  * that clear is also done before the frame's first draw. BIFROST_LATE_ZCLEAR=1: as before. */
-static void frame_depth(Target *t, const GpuDraw *d) {
+static int late_zclear(void) {
     static int late = -1;
     if (late < 0) { const char *e = getenv("BIFROST_LATE_ZCLEAR"); late = e && atoi(e) > 0; }
-    if (t->drawn_frame == g_frame || !t->zc_frame || t->zc_frame != t->drawn_frame || late || (d->flags & GPU_F_CLEAR)) return;
+    return late;
+}
+static void frame_depth(Target *t, const GpuDraw *d) {
+    const int dropped = t->z_dropped && t->drawn_frame != g_frame;
+    if (dropped) t->z_dropped = 0;
+    /* a dropped depth holds nothing: cleared whatever the first draw is */
+    if (!dropped && (t->drawn_frame == g_frame || !t->zc_frame || t->zc_frame != t->drawn_frame || late_zclear() || (d->flags & GPU_F_CLEAR))) return;
     flush();
     need_depth(t);
     bind_target(t);
@@ -2367,6 +2374,29 @@ static void frame_depth(Target *t, const GpuDraw *d) {
     glDepthMask(GL_TRUE);
     glClearDepthf(t->zc_val);
     glClear(GL_DEPTH_BUFFER_BIT);
+}
+/* BIFROST_INVALIDATE=0 disables this optimization. At the end of a frame, the depth of the picture still being
+ * drawn is dropped instead of written back to memory, when the game clears all of that depth every frame (frame_depth
+ * then clears it before the next frame's first draw into it). Mali writes every attachment of a pass back to memory
+ * unless told it is not needed. The stencil is kept: it holds the PSP's alpha. */
+static void drop_depth_at_frame_end(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("BIFROST_INVALIDATE");
+        on = !e || atoi(e) > 0;
+        if (on) printf("[gpu] depth not kept at the end of a frame when the game clears it every frame (BIFROST_INVALIDATE)\n");
+    }
+    if (!on || late_zclear() || g_bound_fbo <= 0) return;
+    for (int i = 0; i < g_ntargets; i++) {
+        Target *t = &g_targets[i];
+        if (t->fbo != (GLuint)g_bound_fbo || !t->has_ds) continue;
+        if (t->drawn_frame != g_frame || t->zc_frame != g_frame) return;
+        const GLenum a = GL_DEPTH_ATTACHMENT;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &a);
+        t->z_dropped = 1;
+        g_st.z_dropped++;
+        return;
+    }
 }
 /* a depth clear by the game (it comes as strips from the top down) */
 static void note_depth_clear(Target *t, float x0, float y0, float x1, float y1, float z) {
@@ -2835,6 +2865,7 @@ static void present_impl(uint32_t addr, uint32_t stride, uint32_t fmt, int skip)
     if (!g_on) return;
     g_state_epoch++;
     flush();
+    drop_depth_at_frame_end();
     if (skip) { g_st.skipped++; goto done; }
     int ti = -1, x = 0, y = 0;
     if (addr && stride) {
@@ -3108,6 +3139,7 @@ void rt_gpu_report(void) {
     printf("[gpu] per frame: %.2f ms in rt_gpu_draw, of which GL draw submits %.2f ms, snapshot copies %.2f ms, stencil resolves %.2f ms\n",
            g_st.draw_ns / 1e6 / fr, g_st.flush_ns / 1e6 / fr, g_st.copy_ns / 1e6 / fr, g_st.resolve_ns / 1e6 / fr);
     printf("[gpu] %.1f framebuffer switches per frame\n", (double)g_binds / fr);
+    if (g_st.z_dropped) printf("[gpu] depth not kept at the end of %llu frames (BIFROST_INVALIDATE)\n", (unsigned long long)g_st.z_dropped);
     printf("[gpu] per frame in GL draw submits: %.2f ms binding the target, %.2f ms fixed-function state, %.2f ms uniforms, %.2f ms texture and sampler binds\n",
            g_st.seg_ns[0] / 1e6 / fr, g_st.seg_ns[1] / 1e6 / fr, g_st.seg_ns[2] / 1e6 / fr, g_st.seg_ns[3] / 1e6 / fr);
     printf("[gpu] %llu hardware draws kept the state of the draw before\n", g_st.state_cached);

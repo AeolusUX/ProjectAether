@@ -151,6 +151,14 @@ void px_glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
     struct pxa_glColorMask *pq_ = px_alloc(sizeof(*pq_), dlen, pxr_glColorMask); pq_->r = r; pq_->g = g; pq_->b = b; pq_->a = a;
     px_commit();
 }
+struct pxa_glInvalidateFramebuffer { PxHdr h; GLenum target; GLsizei numAttachments; };
+static void pxr_glInvalidateFramebuffer(void *p) { struct pxa_glInvalidateFramebuffer *pq_ = p; glInvalidateFramebuffer(pq_->target, pq_->numAttachments, (pq_->h.dlen ? (const void *)(pq_ + 1) : NULL)); }
+void px_glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments) {
+    if (!px_on || px_gl_thread()) { glInvalidateFramebuffer(target, numAttachments, attachments); return; }
+    size_t dlen = attachments ? ((size_t)numAttachments * sizeof(GLenum)) : 0;
+    struct pxa_glInvalidateFramebuffer *pq_ = px_alloc(sizeof(*pq_), dlen, pxr_glInvalidateFramebuffer); pq_->target = target; pq_->numAttachments = numAttachments; if (dlen) memcpy(pq_ + 1, attachments, dlen);
+    px_commit();
+}
 struct pxa_glCompileShader { PxHdr h; GLuint shader; };
 static void pxr_glCompileShader(void *p) { struct pxa_glCompileShader *pq_ = p; glCompileShader(pq_->shader); }
 void px_glCompileShader(GLuint shader) {
