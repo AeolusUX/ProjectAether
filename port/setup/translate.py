@@ -18,6 +18,7 @@ ap = argparse.ArgumentParser()
 for a in ("elf", "ghidra", "nids", "hot", "recomp", "out"):
     ap.add_argument("--" + a, required=True)
 ap.add_argument("--progress")
+ap.add_argument("--game-id", choices=("UCUS98653", "UCUS98737"), default="UCUS98653")
 ap.add_argument("--base", default="0x08804000")
 ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
 args = ap.parse_args()
@@ -65,8 +66,11 @@ stubs = {i.stub: (i.nid, i.library, nids.get(i.nid, f"{i.library}_{i.nid:08X}"))
 jumptables = {int(j["at"], 16) + delta: [int(t, 16) + delta for t in j["targets"]] for j in g["jumptables"]}
 ranges = {int(f["addr"], 16) + delta: f for f in g["functions"]}
 rt_cfg = json.loads((Path(args.recomp) / "runtime_funcs.json").read_text(encoding="utf-8"))
-game_id = "UCUS98653"
+game_id = args.game_id
 runtime_funcs = {int(a, 16): call for a, call in rt_cfg[game_id].items()}
+missing_hooks = runtime_funcs.keys() - ranges.keys()
+if missing_hooks:
+    sys.exit("Missing runtime hook addresses: " + ", ".join(f"0x{a:08X}" for a in sorted(missing_hooks)))
 prog = Program(mod.u32, {e: None for e in ranges}, jumptables, stubs, set(ranges))
 
 

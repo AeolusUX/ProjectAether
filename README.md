@@ -4,39 +4,13 @@
 
 # Project Aether
 
-Native ARM64 ports of the PSP *God of War* games for the R36S and similar handhelds. *Chains of Olympus* is playable now, and *Ghost of Sparta* is planned. The port runs the game as a recompiled native program instead of through a PSP emulator, and draws with OpenGL ES.
+Project Aether brings *God of War: Chains of Olympus* and *God of War: Ghost of Sparta* to the R36S and similar Linux handhelds. Both are native ARM64 ports that use OpenGL ES, and each has its own launcher and install folder.
 
-> **Not an official PortMaster port.** Project Aether is independent. It is not affiliated with, endorsed by, or distributed through PortMaster. It uses PortMaster's launcher conventions and controller mapping (`control.txt`) to start from the handheld's **Ports** menu. Please report problems in [this repository's issue tracker](../../issues).
+Both ports are in development. Please report issues for either game in the [Project Aether issue tracker](https://github.com/AeolusUX/ProjectAether/issues).
 
-## Status
+> **Not an official PortMaster port.** Project Aether is independent. It is not affiliated with, endorsed by, or distributed through PortMaster. It uses PortMaster's launcher conventions and controller mapping (`control.txt`) to start from the handheld's **Ports** menu.
 
-| Game | State |
-|---|---|
-| *Chains of Olympus* | Playable, still in development |
-| *Ghost of Sparta* | Planned, not started |
-
-Everything below is about *Chains of Olympus*. The game starts from the Ports menu and runs through the menus, the opening movie and the first fights, with sound and controls. Later levels have not been tested.
-
-The port installs from your own ISO: the first launch builds the game on the handheld, which takes 3 to 5 minutes. It contains no game files or game code. There is no download yet, so you need to [build the package](#building) yourself.
-
-| Tested with | |
-|---|---|
-| Handhelds | R36S (RK3326, Mali-G31, 640x480) and AISLPC AIS (RK3562, Mali-G52, 1024x768) |
-| Systems | dArkOS4Clone on the R36S, with the 4.4 and the 5.10 kernel; dArkOS on the AIS, with the 5.10 kernel |
-| Game | Chains of Olympus, US version (`UCUS98653`) |
-
-### Speed
-
-On the AIS, the opening fights hold 30 fps at 480x272, 640x363 and 1024x580, and run at about 20 fps at 1280x725 (one run each, 2026-12-14).
-
-On the R36S, the same recorded session on each kernel, one run each, measured on 2026-12-13, before the steady frame rate in heavy fights was added:
-
-| | 4.4 kernel | 5.10 kernel |
-|---|---|---|
-| Opening movie | 29.5 fps | 29.5 fps |
-| Gameplay after the movie | 23.2 fps | 24.9 fps |
-
-The game itself runs at about 97 to 100% of its normal speed. When a scene is too heavy, the picture updates less often instead of the game slowing down. Heavy fights are held at a steady 20 fps. In the recorded session on the 4.4 kernel, dips to 15 fps went from 13% of the heavy frames to 0.6%. This has not been measured on the 5.10 kernel.
+The ports install from your own ISOs. The first launch builds the game on the handheld. The packages contain no game files or game code. You can [build the packages](#building) yourself.
 
 ### What works
 
@@ -52,11 +26,8 @@ The game itself runs at about 97 to 100% of its normal speed. When a scene is to
 
 ### Known limits
 
-- Heavy fights run at 20 fps on the R36S.
-- The first-launch install has been tested on the R36S with the 4.4 kernel and on the AIS.
+- Frame rates can drop in heavy fights on the R36S.
 - Cloth on characters can occasionally flicker.
-- HD texture packs have only been tested in the menus, the opening movie and the first fights.
-- Loading a save made on the R36S works. Saving has only been checked in a test that triggers the game's own save.
 
 ## Controls
 
@@ -75,7 +46,7 @@ The buttons follow the PlayStation layout by position, whatever letters are prin
 
 1. Copy `Aether Chains of Olympus.sh` and the `aether-coo` folder from the package into the handheld's `ports` folder.
 2. Put your own *Chains of Olympus* ISO (US version, `UCUS98653`) in `ports/aether-coo/gamedata`. CSO files do not work.
-3. Plug in the charger and start the game from the **Ports** menu. The first launch takes 3 to 5 minutes. If it is stopped, it continues the next time.
+3. Plug in the charger and start the game from the **Ports** menu. If the first-launch build is stopped, it continues the next time.
 
 ### Settings
 
@@ -104,13 +75,11 @@ The game can use an HD texture pack made for PPSSPP. Packs are not included: you
 2. Copy the pack into `ports/aether-coo/textures`, so that `textures.ini` and the folders next to it are in that folder. Copying the pack's whole `UCUS98653` folder there works too.
 3. Start the game. A converting screen shows first, then the game starts with the new textures.
 
-A pack of 1.2 GB took about 4 minutes on the R36S and 1.5 minutes on the AIS. It is converted once. When you change the pack, the next launch converts only the pictures that changed. You can stop it with Select + Start, and it continues the next time.
+The pack is converted once. When you change the pack, the next launch converts only the pictures that changed. You can stop it with Select + Start, and it continues the next time.
 
 To go back to the game's own textures, empty the folder and start the game again.
 
 The pack has to be for the US version (`UCUS98653`), with `hash = quick` in its `textures.ini` and `.png` or `.dds` (DXT5) files. Textures larger than 512 pixels are made smaller. Anything the pack does not cover keeps the game's own texture. `ports/aether-coo/textures.log` lists the pictures that were left out because they are missing or are not real `.png` or `.dds` files.
-
-In the opening fights on the R36S, converted packs ran within about 1 fps of the game's own textures.
 
 **Converting on a PC (optional).** [tools/hdpack](tools/hdpack/hdpack.c) is the same converter. On Linux, or in a Linux container:
 
@@ -121,16 +90,26 @@ gcc -O3 -pthread hdpack.c -lm -o hdpack
 
 `PACK_FOLDER` is the folder with `textures.ini`. Copy only `my-pack.aether` into `ports/aether-coo/textures`, without the pack: it is much smaller to copy, and the handheld has nothing to convert.
 
+## Ghost of Sparta
+
+Install `Aether Ghost of Sparta.sh` and the `aether-gos` folder under `ports`.
+Put your own US Ghost of Sparta ISO (`UCUS98737`) in `ports/aether-gos/gamedata`.
+Launch **Aether Ghost of Sparta** from the Ports menu to build it on the handheld.
+Its build files, saves, settings, texture packs and logs live under `aether-gos`.
+
 ## Building
 
 You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream libraries. The libraries are not in this repository.
 
 1. Build the runtime as described in [docker/arm64-build](docker/arm64-build/README.md). That build also makes a development binary, which needs the game code generated from your own copy of the game.
 2. Run `port/package.sh` in an ARM64 `debian:trixie-slim` container to make the port folder. The folders it expects are listed at the top of the script. It also needs an ARM64 build of upstream's `gow_disc` in `/work/tools-in`.
+   Pass `coo` for Chains of Olympus (the default) or `gos` for Ghost of Sparta.
+   Use a fresh destination for the selected game. The output directory can contain the other game.
+   The Ghost of Sparta build needs upstream's US disc function map and the Vortex fix in `runtime/rt_gamefix.c` from the same checkout.
 
 `port/ui/make-logo.ps1` draws the first-launch logo with a game's name under it.
 
-To try GL-thread affinity, put a line containing `BIFROST_AFFINITY=1` in `test-switches.txt` next to `play.sh`. It is off by default. On the R36S beach replay, affinity alone kept game speed near 100% at about 20 FPS, with fewer audio queue underruns and lower FPS than the baseline.
+To try GL-thread affinity, put a line containing `BIFROST_AFFINITY=1` in `test-switches.txt` next to `play.sh`. It is off by default.
 
 ## What is in this repository
 

@@ -37,38 +37,37 @@ status 0 "Looking for your game"
 free=$(df -Pm "$port" | awk 'NR==2 {print $4}')
 [ "$free" -ge 250 ] || fail "Not enough free space: 250 MB are needed, $free MB are free."
 command -v python3 >/dev/null || fail "Python 3 is missing on this system."
-iso=
-found=
-shopt -s nullglob nocaseglob
-for f in gamedata/*.iso gamedata/*.chd; do
-  found=$f
-  if [ "$(tool gow_disc --disc "$f" --id 2>/dev/null)" = UCUS98653 ]; then iso=$f; break; fi
-done
+source setup/game.sh || fail "Unknown package game ID."
+iso=$(find_disc)
 if [ -z "$iso" ]; then
-  [ -n "$found" ] && fail "That is not the US version of Chains of Olympus (UCUS98653)."
-  cso=(gamedata/*.cso); [ ${#cso[@]} -gt 0 ] && fail "CSO files do not work yet. Please convert yours to ISO."
-  fail "No game found. Put your Chains of Olympus ISO (US) in ports/aether-coo/gamedata."
+  shopt -s nullglob nocaseglob
+  images=(gamedata/*.iso gamedata/*.chd)
+  cso=(gamedata/*.cso)
+  [ ${#images[@]} -gt 0 ] && fail "Expected the US version of $game_title ($game_id)."
+  [ ${#cso[@]} -gt 0 ] && fail "CSO files do not work yet. Please convert yours to ISO."
+  fail "Put your $game_title ISO (US) in ports/$port_id/gamedata."
 fi
-shopt -u nullglob nocaseglob
 say "game: $iso"
 
 # the objects stay valid until the translation itself changes: an update of the port only links again
 code=$(cat setup/CODE_VERSION)
 if [ "$(cat "$B/code-version" 2>/dev/null)" != "$code" ]; then
-  rm -rf "$B/src" "$B/obj" "$B/translated" "$B/image.bin"; mkdir -p "$B/src" "$B/obj"
+  rm -rf "$B/src" "$B/obj" "$B/translated" "$B/compiled" "$B/image.bin"; mkdir -p "$B/src" "$B/obj"
   echo "$code" >"$B/code-version"
 fi
 
 total_files=48
+jobs=3
+if [ "$game_id" = UCUS98737 ]; then jobs=2; fi
 if [ ! -f "$B/compiled" ]; then
   if [ ! -f "$B/translated" ]; then
     status 2 "Reading the game's program"
-    tool gow_disc --disc "$iso" --decrypt-eboot "$B/UCUS98653_EBOOT.BIN" || fail "The ISO could not be read. Is it damaged?"
+    tool gow_disc --disc "$iso" --decrypt-eboot "$B/${game_id}_EBOOT.BIN" || fail "The ISO could not be read. Is it damaged?"
     : >"$B/translate.progress"
-    python3 -I setup/translate.py --elf "$B/UCUS98653_EBOOT.BIN" --ghidra setup/UCUS98653.recomp.json \
-      --nids setup/psp_nids.tsv --hot setup/hot-functions.txt --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" &
+    python3 -I setup/translate.py --elf "$B/${game_id}_EBOOT.BIN" --game-id "$game_id" --ghidra "setup/$game_id.recomp.json" \
+      --nids setup/psp_nids.tsv --hot setup/hot-functions.txt --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" --jobs "$jobs" &
     follow "Translating the game" 3 30 $total_files cat "$B/translate.progress" || fail "Translating the game failed."
-    mv -f "$B/src/image.bin" "$B/image.bin"; rm -f "$B/UCUS98653_EBOOT.BIN"
+    mv -f "$B/src/image.bin" "$B/image.bin"; rm -f "$B/${game_id}_EBOOT.BIN"
     touch "$B/translated"; say "translated"
   fi
   fast() { # everything but the busiest functions
@@ -82,19 +81,19 @@ if [ ! -f "$B/compiled" ]; then
       tool as "$B/obj/$b.s" -o "$B/obj/$b.tmp" && rm -f "$B/obj/$b.s" && mv -f "$B/obj/$b.tmp" "$B/obj/$b.o"
   }
   export -f fast full
-  ls "$B"/src/cold_*.c "$B/src/stubs.c" "$B/src/table.c" "$B/src/module_info.c" | xargs -d '\n' -P 3 -I{} bash -c 'fast "$1"' _ {} &
+  ls "$B"/src/cold_*.c "$B/src/stubs.c" "$B/src/table.c" "$B/src/module_info.c" | xargs -d '\n' -P "$jobs" -I{} bash -c 'fast "$1"' _ {} &
   follow "Building the game (1 of 2)" 30 35 32 count cold || fail "Building the game failed."
   say "fast part built"
   # three at a time: kinder to the chip's temperature and to memory than all four cores
-  ls -S "$B"/src/hot_*.c | xargs -d '\n' -P 3 -I{} bash -c 'full "$1"' _ {} &
+  ls -S "$B"/src/hot_*.c | xargs -d '\n' -P "$jobs" -I{} bash -c 'full "$1"' _ {} &
   follow "Building the game (2 of 2)" 35 97 16 count hot || fail "Building the game failed."
   say "optimised part built"
   touch "$B/compiled"; rm -rf "$B/src" "$B/translate.progress"
 fi
 
 status 97 "Putting it together"
-(cd runtime && tool ld.bfd -o "$B/aether-coo.tmp" $(sed "s#@GAME@#$B/obj/*.o#" link.rsp)) || fail "Putting the game together failed."
-chmod +x "$B/aether-coo.tmp" && mv -f "$B/aether-coo.tmp" "$B/aether-coo" && cp VERSION "$B/version" || fail "The game could not be saved. Is the card full?"
+(cd runtime && tool ld.bfd -o "$B/$port_id.tmp" $(sed "s#@GAME@#$B/obj/*.o#" link.rsp)) || fail "Putting the game together failed."
+chmod +x "$B/$port_id.tmp" && mv -f "$B/$port_id.tmp" "$B/$port_id" && cp VERSION "$B/version" || fail "The game could not be saved. Is the card full?"
 sync
 say "ready"
 status done "Ready"

@@ -97,6 +97,10 @@ static float wrapped(float y, float size, Uint8 r, Uint8 g, Uint8 b, const char 
 int main(int argc, char **argv) {
     if (argc < 3) return 1;
     const int pack = argc > 3 && !strcmp(argv[3], "pack");
+    const char *title = getenv("AETHER_GAME_TITLE");
+    const char *port_id = getenv("AETHER_PORT_ID");
+    if (!title) title = "Chains of Olympus";
+    if (!port_id) port_id = "aether-coo";
     int pid = atoi(argv[2]), failed = 0, pct = 0;
     float shown = 0;
     char msg[256] = "Starting";
@@ -147,7 +151,7 @@ int main(int argc, char **argv) {
                 }
             }
             if (f) fclose(f);
-            if (!failed && kill(pid, 0) != 0) { failed = 1; snprintf(msg, sizeof msg, "%s stopped. See ports/aether-coo/%s.log.", pack ? "Converting" : "Setup", pack ? "textures" : "setup"); }
+            if (!failed && kill(pid, 0) != 0) { failed = 1; snprintf(msg, sizeof msg, "%s stopped. See ports/%s/%s.log.", pack ? "Converting" : "Setup", port_id, pack ? "textures" : "setup"); }
         }
         int wi, hi;
         SDL_GetRenderOutputSize(g_r, &wi, &hi);
@@ -162,7 +166,7 @@ int main(int argc, char **argv) {
             SDL_RenderTexture(g_r, logo, NULL, &at);
         } else {
             text(90 * u, 36, 236, 200, 110, "PROJECT AETHER");
-            text(150 * u, 22, 170, 170, 200, "Chains of Olympus");
+            text(150 * u, 22, 170, 170, 200, title);
         }
         if (failed) {
             float y = wrapped(264 * u, 20, 255, 130, 120, msg);
