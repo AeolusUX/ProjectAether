@@ -30,8 +30,8 @@ cp /work/upstream/recomp/{allegrex,emitc,pspelf}.py /work/upstream/recomp/runtim
 printf '%s\n' "$game_id" >"$A/setup/game-id"
 cp "/work/upstream/re/out/recomp/${game_id}_EBOOT.BIN.recomp.json" "$A/setup/$game_id.recomp.json"
 if [ "$port_id" = aether-gos ]; then
-    # The CoO profile's addresses belong to a different executable.
-    : >"$A/setup/hot-functions.txt"
+    # UCUS98737 guest functions sampled on the Atlantis deck and during the opening fight.
+    cp /work/repo/port/setup/hot-functions-gos.txt "$A/setup/hot-functions.txt"
     sed -i -e 's/^glow=.*/glow=full/' -e 's/^smoke=.*/smoke=full/' -e 's/^shadows=.*/shadows=on/' "$A/setup/settings-default.txt"
 else
     cp /work/repo/port/setup/hot-functions.txt "$A/setup/"
