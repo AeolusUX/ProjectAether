@@ -36,19 +36,10 @@ for d in textures "textures/$game_id"; do
   ./hdpack --check "$d" build/textures.aether 2>/dev/null; todo=$?
   if [ $todo = 1 ]; then
     rm -f build/pack-status
-    # on the R36S (RK3326), a lower top clock for the processor meanwhile, as for the first launch
-    cpu=/sys/devices/system/cpu/cpu0/cpufreq; cpu_old=
-    if grep -qa rk3326 /proc/device-tree/compatible && grep -qw 1008000 $cpu/scaling_available_frequencies 2>/dev/null; then
-      cpu_old=$(cat $cpu/scaling_max_freq); [ "${cpu_old:-0}" -gt 1008000 ] || cpu_old=
-    fi
-    cpu_restore() { [ -n "$cpu_old" ] && echo "$cpu_old" | sudo -n tee $cpu/scaling_max_freq >/dev/null 2>&1; }
-    trap cpu_restore EXIT; trap "exit 143" TERM INT HUP
-    [ -n "$cpu_old" ] && echo 1008000 | sudo -n tee $cpu/scaling_max_freq >/dev/null 2>&1
     ./hdpack "$d" build/textures.aether 512 3 build/pack-status >textures.log 2>&1 & pid=$!
     ./setup-ui build/pack-status $pid pack >>setup-ui.log 2>&1; ui=$?
     [ $ui = 2 ] && kill -TERM $pid 2>/dev/null
     wait $pid; todo=$?
-    cpu_restore; trap - EXIT TERM INT HUP
     [ $ui = 2 ] && exit 1
   fi
   # not converted (a full card, for example): the game reads the pack as it is
@@ -56,12 +47,64 @@ for d in textures "textures/$game_id"; do
   break
 done
 [ -f play.log ] && mv -f play.log play.log.old
-# on the R36S (RK3326), a lower top clock for the graphics chip while playing (less heat, ~5% faster); put back on exit
-gpu=$(ls -d /sys/class/devfreq/*gpu* 2>/dev/null | head -1)
-gpu_old=$(tr " " "\n" <"$gpu/available_frequencies" 2>/dev/null | sort -n | tail -1)
-gpu_restore() { [ -n "$gpu_old" ] && echo "$gpu_old" | sudo -n tee "$gpu/max_freq" >/dev/null; }
-if grep -qa rk3326 /proc/device-tree/compatible && [ "${gpu_old:-0}" -gt 400000000 ]; then trap gpu_restore EXIT; trap "exit 143" TERM INT HUP; echo 400000000 | sudo -n tee "$gpu/max_freq" >/dev/null; fi
+: >play.log
+gpu=/sys/class/devfreq/ff400000.gpu
+gpu_original_min=
+game_pid=
+stop_status=
+gpu_restore() {
+  if [ -n "$gpu_original_min" ]; then
+    if printf '%s\n' "$gpu_original_min" | sudo -n tee "$gpu/min_freq" >/dev/null &&
+       [ "$(cat "$gpu/min_freq")" = "$gpu_original_min" ]; then
+      echo "gpu_min_restored=$gpu_original_min" >>play.log
+    else
+      echo "Could not restore GPU minimum to $gpu_original_min" >>play.log
+      return 1
+    fi
+  fi
+}
+stop_game() {
+  stop_status=$1
+  [ -z "$game_pid" ] || kill -TERM "$game_pid" 2>/dev/null || true
+}
+trap gpu_restore EXIT
+trap 'stop_game 129' HUP
+trap 'stop_game 130' INT
+trap 'stop_game 143' TERM
+
+# Use the tested floor with the stock governor and ceiling on the R36S.
+if grep -qax 'rockchip,rk3326-r36s-linux' <(tr '\0' '\n' </proc/device-tree/compatible 2>/dev/null) &&
+   [ -d "$gpu" ]; then
+  if ! { command -v flock >/dev/null && exec 9>/tmp/aether-r36s-gpu.lock && flock -n 9; }; then
+    echo "Could not acquire the R36S GPU lock" >>play.log
+    exit 1
+  fi
+  gpu_min=$(cat "$gpu/min_freq" 2>/dev/null)
+  if [[ "$gpu_min" =~ ^[0-9]+$ ]] &&
+     [ "$gpu_min" != 300000000 ] &&
+     [ "$(cat "$gpu/governor" 2>/dev/null)" = simple_ondemand ] &&
+     [ "$(cat "$gpu/max_freq" 2>/dev/null)" = 520000000 ] &&
+     grep -qw 300000000 "$gpu/available_frequencies" 2>/dev/null; then
+    gpu_original_min=$gpu_min
+    if printf '%s\n' 300000000 | sudo -n tee "$gpu/min_freq" >/dev/null &&
+       [ "$(cat "$gpu/min_freq")" = 300000000 ]; then
+      echo "gpu_min=300000000 gpu_max=520000000" >>play.log
+    else
+      echo "Could not set the R36S GPU minimum to 300 MHz" >>play.log
+    fi
+  fi
+fi
+[ -z "$stop_status" ] || exit "$stop_status"
 BIFROST_GE_THREAD=1 BIFROST_GL_THREAD=1 BIFROST_MULTITEX=1 BIFROST_PRESENT_THREAD=1 BIFROST_FLIP_VBLANKS=auto \
 BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 BIFROST_HD=$hd "./build/$port_id" --disc "$iso" --image build/image.bin --ms0 save \
-  --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls setup/controls.txt $BIFROST_TEST_ARGS >play.log 2>&1
-echo "play_exit=$?" >>play.log
+  --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls setup/controls.txt $BIFROST_TEST_ARGS 9>&- >>play.log 2>&1 &
+game_pid=$!
+if [ -n "$stop_status" ]; then stop_game "$stop_status"; fi
+wait "$game_pid"
+game_status=$?
+if [ -n "$stop_status" ]; then
+  wait "$game_pid" 2>/dev/null
+  game_status=$stop_status
+fi
+echo "play_exit=$game_status" >>play.log
+exit "$game_status"

@@ -24,15 +24,6 @@ follow() {
 }
 count() { ls "$B/obj" 2>/dev/null | grep "^$1_.*\.o$"; }
 
-# building heats the chip more than playing does: a lower top clock meanwhile, put back at the end
-cpu=/sys/devices/system/cpu/cpu0/cpufreq
-cpu_old=$(cat $cpu/scaling_max_freq 2>/dev/null)
-cpu_restore() { echo "$cpu_old" | sudo -n tee $cpu/scaling_max_freq >/dev/null 2>&1; }
-if [ "${cpu_old:-0}" -gt 1008000 ] && grep -qw 1008000 $cpu/scaling_available_frequencies 2>/dev/null; then
-  trap cpu_restore EXIT; trap "exit 143" TERM INT HUP
-  echo 1008000 | sudo -n tee $cpu/scaling_max_freq >/dev/null 2>&1
-fi
-
 status 0 "Looking for your game"
 free=$(df -Pm "$port" | awk 'NR==2 {print $4}')
 [ "$free" -ge 250 ] || fail "Not enough free space: 250 MB are needed, $free MB are free."
