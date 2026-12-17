@@ -1,10 +1,11 @@
 /* the settings menu over the paused game: rt_host.c fills it in, the window's thread (gl_proxy.c) draws it */
 #pragma once
-#define MENU_ROWS 9
+enum { MENU_ROWS = 14, MENU_DETAIL_ROWS = 9 };
+enum { MENU_ITEM, MENU_HEADING, MENU_DISABLED };
 typedef struct {
-    int open, rows, sel;
+    int open, rows, sel, grouped;
     char title[32], hint[80], battery[24], clock[8];
-    struct { char label[40], value[20]; } row[MENU_ROWS];
+    struct { char label[40], value[24]; int kind; } row[MENU_ROWS];
 } BifrostMenu;
 /* shows this menu (or none) over the last picture at once; 0: there is no window thread to draw it */
 int bifrost_menu_show(const BifrostMenu *m);

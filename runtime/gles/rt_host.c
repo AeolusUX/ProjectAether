@@ -640,23 +640,55 @@ static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off",
     *const o_volume[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
     *const o_btn[] = { "bottom", "right", "left", "top", "l1", "r1", "l2", "r2", "l3", "r3" };
 static int g_btn_pad[10];  /* the gamepad button behind each o_btn: the face buttons are where --controls has Cross, Circle, Square, Triangle */
+enum { S_FPS, S_FILTER, S_ASPECT, S_VOLUME, S_DODGE, S_HD, S_SHADOWS, S_BLUR, S_GLOW, S_SMOKE, S_RES, S_BUTTONS };
 static const struct { const char *name, *label, *about; int *value; const char *const *opt; int nopt; } k_settings[] = {
-    { "show_fps", "Show FPS and game speed", "Frame rate and game speed at the top right of the screen: on or off", &s_fps, o_onoff, 2 },
-    { "picture", "Picture", "sharp, or smooth: softer pixel edges", &s_smooth, o_picture, 2 },
-    { "screen", "Screen", "original: the PSP's shape, with black bars. full: fills the screen, a little stretched", &s_full, o_screen, 2 },
-    { "volume", "Volume", "The game's volume: 0 to 100", &s_volume, o_volume, 11 },
-    { "right_stick_roll", "Roll with the right stick", "Roll by pushing the right stick, as well as with L1 + R1 + left stick: on or off", &s_roll, o_onoff, 2 },
-    /* the Performance page */
-    { "hd_textures", "HD textures", "The texture pack in the textures folder, if there is one: on or off", &s_hd, o_onoff, 2 },
-    { "shadows", "Shadows", "The shadows of characters on the ground: on or off", &s_shadows, o_onoff, 2 },
-    { "blur", "Blur", "The soft blur the game lays over its picture: on or off", &s_blur, o_onoff, 2 },
-    { "glow", "Atmospheric glow", "The golden glow around bright places. Subtle looks nearly like full and is faster. Off is fastest and darker", &s_glow, o_glow, 3 },
-    { "smoke", "Smoke and dust", "thin: less of the thick smoke and dust, where they slow the game down. full: all of it", &s_smoke, o_smoke, 2 },
-    { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
+    [S_FPS] = { "show_fps", "Show FPS and game speed", "Frame rate and game speed at the top right of the screen: on or off", &s_fps, o_onoff, 2 },
+    [S_FILTER] = { "picture", "Picture", "sharp, or smooth: softer pixel edges", &s_smooth, o_picture, 2 },
+    [S_ASPECT] = { "screen", "Screen", "original: the PSP's shape, with black bars. full: fills the screen, a little stretched", &s_full, o_screen, 2 },
+    [S_VOLUME] = { "volume", "Volume", "The game's volume: 0 to 100", &s_volume, o_volume, 11 },
+    [S_DODGE] = { "right_stick_roll", "Roll with the right stick", "Roll by pushing the right stick, as well as with L1 + R1 + left stick: on or off", &s_roll, o_onoff, 2 },
+    [S_HD] = { "hd_textures", "HD textures", "The texture pack in the textures folder, if there is one: on or off", &s_hd, o_onoff, 2 },
+    [S_SHADOWS] = { "shadows", "Shadows", "The shadows of characters on the ground: on or off", &s_shadows, o_onoff, 2 },
+    [S_BLUR] = { "blur", "Blur", "The soft blur the game lays over its picture: on or off", &s_blur, o_onoff, 2 },
+    [S_GLOW] = { "glow", "Atmospheric glow", "The golden glow around bright places. Subtle looks nearly like full and is faster. Off is fastest and darker", &s_glow, o_glow, 3 },
+    [S_SMOKE] = { "smoke", "Smoke and dust", "thin: less of the thick smoke and dust, where they slow the game down. full: all of it", &s_smoke, o_smoke, 2 },
+    [S_RES] = { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
 #define BTN(i, n, l) { "button_" n, l, "The button for " l ": bottom, right, left, top, l1, r1, l2, r2, l3 or r3", &s_btn[i], o_btn, 10 }
     BTN(0, "cross", "Cross"), BTN(1, "circle", "Circle"), BTN(2, "square", "Square"), BTN(3, "triangle", "Triangle"), BTN(4, "l", "L"), BTN(5, "r", "R"), BTN(B_FAST, "fast_forward", "Fast forward"),
 };
-enum { NSET = sizeof(k_settings) / sizeof(k_settings[0]), NMAIN = NSET - NBTN, NPERF = 6, NTOP = NMAIN - NPERF };  /* the pages: up to NTOP, Performance up to NMAIN, Buttons */
+enum { NSET = sizeof(k_settings) / sizeof(k_settings[0]), NMAIN = S_BUTTONS };
+/* Keep the existing file keys even though the menu groups the four effects. */
+static const struct {
+    const char *label;
+    int shadows, blur, glow, smoke;
+} k_effects[] = {
+    { "Low",    0, 0, 0, 1 },
+    { "Medium", 0, 1, 1, 1 },
+    { "High",   1, 1, 2, 0 },
+};
+enum { NEFFECTS = sizeof(k_effects) / sizeof(k_effects[0]) };
+
+static int effects_preset(void) {
+    for (int i = 0; i < NEFFECTS; ++i) {
+        if (s_shadows == k_effects[i].shadows && s_blur == k_effects[i].blur &&
+            s_glow == k_effects[i].glow && s_smoke == k_effects[i].smoke) return i;
+    }
+    return -1;
+}
+
+static unsigned change_effects_preset(int side) {
+    int preset = effects_preset();
+    if (preset < 0) preset = side < 0 ? 0 : 1;
+    else if (side < 0) { if (preset > 0) --preset; }
+    else if (side > 0) { if (preset < NEFFECTS - 1) ++preset; }
+    else preset = (preset + 1) % NEFFECTS;
+
+    s_shadows = k_effects[preset].shadows;
+    s_blur = k_effects[preset].blur;
+    s_glow = k_effects[preset].glow;
+    s_smoke = k_effects[preset].smoke;
+    return (1u << S_SHADOWS) | (1u << S_BLUR) | (1u << S_GLOW) | (1u << S_SMOKE);
+}
 static int g_btn_set;  /* the buttons come from the settings */
 static void apply_settings(void) {
     extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_glow_light, bifrost_smoke, bifrost_hd_on;
@@ -792,31 +824,90 @@ static void battery_text(char *o, size_t n) {
 }
 
 /* The settings menu. The game and its sound stand still meanwhile: this runs on the game's own thread. */
-enum { P_MAIN, P_PERF, P_BUTTONS, P_QUIT };  /* NTOP + page - 1 is its row on the main page */
+enum { P_MAIN, P_BUTTONS, P_QUIT };
+enum { ROW_HEADING = -1, ROW_EFFECTS = -2, ROW_ACTION = -3 };
+enum {
+    M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_EFFECTS, M_HD, M_FPS,
+    M_AUDIO, M_VOLUME, M_DODGE, M_CONTROLS,
+    M_SESSION, M_RESUME, M_EXIT, M_COUNT
+};
+static const struct { const char *label; int setting; } k_main_rows[M_COUNT] = {
+    [M_DISPLAY] = { "Display & Graphics", ROW_HEADING },
+    [M_RES] = { "Internal Resolution", S_RES },
+    [M_ASPECT] = { "Aspect Ratio", S_ASPECT },
+    [M_FILTER] = { "Image Filter", S_FILTER },
+    [M_EFFECTS] = { "Visual Effects", ROW_EFFECTS },
+    [M_HD] = { "HD Texture Pack", S_HD },
+    [M_FPS] = { "Show FPS & Speed", S_FPS },
+    [M_AUDIO] = { "Audio & Controls", ROW_HEADING },
+    [M_VOLUME] = { "Master Volume", S_VOLUME },
+    [M_DODGE] = { "Right-Stick Dodge", S_DODGE },
+    [M_CONTROLS] = { "Configure Controls", ROW_ACTION },
+    [M_SESSION] = { "Session", ROW_HEADING },
+    [M_RESUME] = { "Resume Game", ROW_ACTION },
+    [M_EXIT] = { "Exit Game", ROW_ACTION },
+};
+_Static_assert(M_COUNT <= MENU_ROWS && NBTN + 2 <= MENU_DETAIL_ROWS, "settings menu row capacity");
+
+static void menu_row(BifrostMenu *m, const char *label, const char *value, int kind) {
+    snprintf(m->row[m->rows].label, sizeof(m->row[0].label), "%s", label);
+    snprintf(m->row[m->rows].value, sizeof(m->row[0].value), "%s", value);
+    m->row[m->rows++].kind = kind;
+}
+
+static void menu_setting_row(BifrostMenu *m, const char *label, int setting) {
+    char value[24];
+    const int v = *k_settings[setting].value;
+    const char *suffix = setting == S_RES && v == 0 ? " (Native)" : setting == S_VOLUME ? "%" : "";
+    snprintf(value, sizeof(value), "%s%s", k_settings[setting].opt[v], suffix);
+    value[0] = (char)SDL_toupper(value[0]);
+    menu_row(m, label, value, MENU_ITEM);
+}
+
+/* The page always has at least one selectable row. */
+static void menu_move(BifrostMenu *m, int step) {
+    do {
+        m->sel = (m->sel + step + m->rows) % m->rows;
+    } while (m->row[m->sel].kind != MENU_ITEM);
+}
+
 static void menu_page(BifrostMenu *m, int page, int wait) {
-    m->rows = 0;
-#define ROW(l, v) (snprintf(m->row[m->rows].label, sizeof(m->row[0].label), "%s", l), snprintf(m->row[m->rows].value, sizeof(m->row[0].value), "%s", v), m->rows++)
-    snprintf(m->title, sizeof(m->title), "%s", page == P_MAIN ? "Settings" : page == P_PERF ? "Performance" : page == P_BUTTONS ? "Buttons" : "Quit the game?");
-    snprintf(m->hint, sizeof(m->hint), "%s", page == P_QUIT ? "Progress since your last save will be lost." : wait >= 0 ? "Press the new button. FN: cancel" :
-             page == P_BUTTONS ? "X: change     O: back" : page == P_PERF ? "X or Left / Right: change     O: back" : "X or Left / Right: change     O: back to the game");
     extern int bifrost_hd_found;
-    for (int i = page == P_MAIN ? 0 : page == P_PERF ? NTOP : page == P_BUTTONS ? NMAIN : NSET; i < (page == P_MAIN ? NTOP : page == P_PERF ? NMAIN : NSET); i++) {
-        char v[20];
-        snprintf(v, sizeof(v), "%s%s", k_settings[i].opt[*k_settings[i].value], k_settings[i].opt == o_volume ? "%" : k_settings[i].opt != o_res ? "" : s_res ? " sharper" : " native");
-        v[0] = (char)SDL_toupper(v[0]);
-        if (k_settings[i].value == &s_hd && !bifrost_hd_found) snprintf(v, sizeof(v), "No pack");
-        ROW(k_settings[i].label, i - NMAIN == wait && wait >= 0 ? "..." : v);
+    m->rows = 0;
+    m->grouped = page == P_MAIN;
+    snprintf(m->title, sizeof(m->title), "%s", page == P_MAIN ? "Settings" : page == P_BUTTONS ? "Controls" : "Exit Game?");
+    snprintf(m->hint, sizeof(m->hint), "%s", page == P_QUIT ? "Progress since your last save will be lost." :
+        wait >= 0 ? "Press the new button. FN: cancel" :
+        page == P_BUTTONS ? "X: change     O: back" : "X or Left / Right: change     O: resume");
+    if (page == P_MAIN) {
+        const int preset = effects_preset();
+        for (int i = 0; i < M_COUNT; ++i) {
+            const char *label = k_main_rows[i].label;
+            const int setting = k_main_rows[i].setting;
+            if (setting == ROW_HEADING) menu_row(m, label, "", MENU_HEADING);
+            else if (setting == ROW_EFFECTS) menu_row(m, label, preset < 0 ? "Custom" : k_effects[preset].label, MENU_ITEM);
+            else if (setting == ROW_ACTION) menu_row(m, label, i == M_RESUME ? "" : ">", MENU_ITEM);
+            else if (setting == S_HD && !bifrost_hd_found) menu_row(m, label, "None", MENU_DISABLED);
+            else menu_setting_row(m, label, setting);
+        }
+    } else if (page == P_BUTTONS) {
+        for (int i = 0; i < NBTN; ++i) {
+            const int setting = NMAIN + i;
+            if (i == wait) menu_row(m, k_settings[setting].label, "...", MENU_ITEM);
+            else menu_setting_row(m, k_settings[setting].label, setting);
+        }
+        menu_row(m, "Back to the normal buttons", "", MENU_ITEM);
+        menu_row(m, "Back", "", MENU_ITEM);
+    } else {
+        menu_row(m, "Resume Game", "", MENU_ITEM);
+        menu_row(m, "Exit Game", "", MENU_ITEM);
     }
-    if (page == P_PERF) ROW("Back", "");
-    if (page == P_MAIN) { ROW("Performance", ">"); ROW("Buttons", ">"); ROW("Quit game", ">"); ROW("Back to the game", ""); }
-    if (page == P_BUTTONS) { ROW("Back to the normal buttons", ""); ROW("Back", ""); }
-    if (page == P_QUIT) { ROW("Keep playing", ""); ROW("Quit", ""); }
     if (m->sel >= m->rows) m->sel = 0;
+    if (m->row[m->sel].kind != MENU_ITEM) menu_move(m, 1);
     time_t t = time(NULL);
     struct tm tm;
     if (localtime_r(&t, &tm)) strftime(m->clock, sizeof(m->clock), "%H:%M", &tm);
     battery_text(m->battery, sizeof(m->battery));
-#undef ROW
 }
 /* action i gets button b (o_btn); the action that had it gets the old one */
 static unsigned menu_bind(int i, int b) {
@@ -863,33 +954,41 @@ static void settings_menu(void) {
                 back = k == SDL_SCANCODE_ESCAPE || k == SDL_SCANCODE_X;
                 if (wait >= 0) { if (back) wait = -1; dirty = 1; continue; }
             }
-            if (move) { m.sel = (m.sel + move + m.rows) % m.rows; dirty = 1; }
+            const int previous_page = page;
+            if (move) { menu_move(&m, move); dirty = 1; }
             if (back) {
                 if (page == P_MAIN) m.open = 0;
-                else { m.sel = NTOP + page - 1; page = P_MAIN; }
+                else { m.sel = page == P_BUTTONS ? M_CONTROLS : M_EXIT; page = P_MAIN; }
                 dirty = 1;
-            } else if ((yes || side) && ((page == P_MAIN && m.sel < NTOP) || (page == P_PERF && m.sel < NPERF))) {
-                const int at = m.sel + (page == P_PERF ? NTOP : 0);
-                int *v = k_settings[at].value, n = k_settings[at].nopt;
-                int to = *v + (side ? side : 1);
-                if (side && n > 2) to = to < 0 ? 0 : to >= n ? n - 1 : to;  /* a scale ends; the rest goes round */
-                *v = (to + n) % n;
-                changed |= 1u << at;
-                apply_settings();
+            } else if ((yes || side) && page == P_MAIN && m.row[m.sel].kind == MENU_ITEM) {
+                const int at = k_main_rows[m.sel].setting;
+                if (at == ROW_EFFECTS) {
+                    changed |= change_effects_preset(side);
+                    apply_settings();
+                } else if (at >= 0) {
+                    int *v = k_settings[at].value, n = k_settings[at].nopt;
+                    int to = *v + (side ? side : 1);
+                    if (side && n > 2) to = to < 0 ? 0 : to >= n ? n - 1 : to;
+                    *v = (to + n) % n;
+                    changed |= 1u << at;
+                    apply_settings();
+                } else if (yes) {
+                    if (m.sel == M_RESUME) m.open = 0;
+                    else { page = m.sel == M_CONTROLS ? P_BUTTONS : P_QUIT; m.sel = 0; }
+                }
                 dirty = 1;
-            } else if (yes) {
+            } else if (yes && page == P_BUTTONS) {
+                if (m.sel < NBTN) wait = m.sel;
+                else if (m.sel == NBTN) {
+                    for (int i = 0; i < NBTN; i++) changed |= menu_bind(i, normal_btn(i));
+                    apply_settings();
+                } else { page = P_MAIN; m.sel = M_CONTROLS; }
                 dirty = 1;
-                if (page == P_MAIN) {
-                    if (m.sel < NTOP + 3) { page = m.sel - NTOP + 1; m.sel = 0; }
-                    else m.open = 0;
-                } else if (page == P_PERF) { page = P_MAIN; m.sel = NTOP; }
-                else if (page == P_BUTTONS) {
-                    if (m.sel < NBTN) wait = m.sel;
-                    else if (m.sel == NBTN) { for (int i = 0; i < NBTN; i++) changed |= menu_bind(i, normal_btn(i)); apply_settings(); }
-                    else { page = P_MAIN; m.sel = NTOP + 1; }
-                } else if (m.sel == 1) { printf("[host] quit from the menu\n"); g_quit = 1; }
+            } else if (yes && page == P_QUIT) {
+                if (m.sel == 1) { printf("[host] quit from the menu\n"); g_quit = 1; }
                 else m.open = 0;
             }
+            if (page != previous_page) menu_page(&m, page, wait);
         } while (m.open && !g_quit && SDL_PollEvent(&e));
         int y = 0, tr = 0;
         for (int i = 0; i < 8; i++) if (g_pads[i]) {
@@ -898,7 +997,7 @@ static void settings_menu(void) {
             tr |= pad_down(g_pads[i], PAD_LT) | pad_down(g_pads[i], PAD_RT) << 1;
         }
         int dir = y > 20000 ? 1 : y < -20000 ? -1 : abs(y) < 10000 ? 0 : stick;
-        if (dir && dir != stick && wait < 0) { m.sel = (m.sel + dir + m.rows) % m.rows; dirty = 1; }
+        if (dir && dir != stick && wait < 0) { menu_move(&m, dir); dirty = 1; }
         stick = dir;
         if (wait >= 0 && (tr & ~trig)) {  /* L2 and R2 are axes: no button events */
             changed |= menu_bind(wait, tr & ~trig & 1 ? 6 : 7);

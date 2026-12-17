@@ -329,12 +329,13 @@ static void menu_draw(const PxWindow *w) {
         void *own = SDL_LoadFile("RussoOne-Regular.ttf", NULL);  /* kept: the font is read from it */
         if (!(own && stbtt_InitFont(&mp.f, own, 0)) && !stbtt_InitFont(&mp.f, osd_font, 0)) { broken = 1; return; }
         k = (float)win_w / 640 < (float)win_h / 480 ? (float)win_w / 640 : (float)win_h / 480;
-        mp.w = (int)(460 * k); mp.h = (int)((float)(106 + 30 * MENU_ROWS) * k);
+        mp.w = (int)(460 * k); mp.h = (int)((float)(106 + 25 * MENU_ROWS) * k);
         mp.px = malloc((size_t)mp.w * (size_t)mp.h * 4);
         if (!mp.px || mp.w < 1) { broken = 1; return; }
         glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex); glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, mp.w, mp.h);
     } else glBindTexture(GL_TEXTURE_2D, tex);
-    const int high = (int)((float)(106 + 30 * m.rows) * k), edge = k < 1 ? 1 : (int)(2 * k);
+    const int row_height = m.grouped ? 25 : 30;
+    const int high = (int)((float)(106 + row_height * m.rows) * k), edge = k < 1 ? 1 : (int)(2 * k);
     if (version != drawn) {
         menu_fill(0, 0, mp.w, high, RGB(120, 110, 200));
         menu_fill(edge, edge, mp.w - 2 * edge, high - 2 * edge, RGB(10, 10, 24));
@@ -342,10 +343,20 @@ static void menu_draw(const PxWindow *w) {
         menu_text(m.battery, 20 * k, 20 * k, 13 * k, 0, RGB(170, 170, 200));
         menu_text(m.clock, (float)mp.w - 20 * k, 20 * k, 13 * k, 2, RGB(170, 170, 200));
         for (int i = 0; i < m.rows; i++) {
-            const float y = (float)(76 + 30 * i) * k;
-            if (i == m.sel) menu_fill((int)(14 * k), (int)(y - 13 * k), mp.w - 2 * (int)(14 * k), (int)(26 * k), RGB(62, 52, 120));
-            menu_text(m.row[i].label, 28 * k, y, 19 * k, 0, RGB(235, 235, 245));
-            menu_text(m.row[i].value, (float)mp.w - 28 * k, y, 19 * k, 2, i == m.sel ? RGB(236, 200, 110) : RGB(200, 200, 220));
+            const float y = (float)(76 + row_height * i) * k;
+            const float text_size = (m.grouped ? 17 : 19) * k;
+            if (m.row[i].kind == MENU_HEADING) {
+                menu_text(m.row[i].label, 20 * k, y, 15 * k, 0, RGB(236, 200, 110));
+                continue;
+            }
+            if (i == m.sel) {
+                const float half = (float)(row_height - 4) * k / 2;
+                menu_fill((int)(14 * k), (int)(y - half), mp.w - 2 * (int)(14 * k), (int)(2 * half), RGB(62, 52, 120));
+            }
+            const int disabled = m.row[i].kind == MENU_DISABLED;
+            menu_text(m.row[i].label, 28 * k, y, text_size, 0, disabled ? RGB(160, 160, 185) : RGB(235, 235, 245));
+            menu_text(m.row[i].value, (float)mp.w - 28 * k, y, text_size, 2,
+                i == m.sel ? RGB(236, 200, 110) : disabled ? RGB(160, 160, 185) : RGB(200, 200, 220));
         }
         menu_text(m.hint, (float)mp.w / 2, (float)high - 24 * k, 14 * k, 1, RGB(170, 170, 200));
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mp.w, high, GL_RGBA, GL_UNSIGNED_BYTE, mp.px);
