@@ -2614,6 +2614,11 @@ static int fx_left_out(const GpuDraw *d) {
     if (!d->textured || !d->tex_target || d->fb_fmt != 3 || d->tex_bpp != 4) return 0;
     int off = env | bifrost_fx_off, to = rt_gpu_shown_fb(d->fb_addr), from = rt_gpu_shown_fb(d->tex_addr);
     if (!to && from) stage = d->blend ? 2 : stage == 2 ? 2 : 1;
+    /* A skipped draw never reaches build_state, so its destination does not become a render target. Later
+     * draws that sample that buffer then have tex_target 0, are not seen as effect draws, and run as plain
+     * textures reading stale memory (Ghost of Sparta title: the glow chain with blur off). Let a draw into
+     * a buffer that is not a known target run once: the target is made and the next draws are classified. */
+    if (!rt_gpu_texture_is_target(d->fb_addr, (d->fb_stride ? d->fb_stride : 512) * 4, 4)) return 0;
     static int lg = -1;
     static uint64_t lf;
     if (lg < 0) lg = getenv("BIFROST_FXLOG") != NULL;
