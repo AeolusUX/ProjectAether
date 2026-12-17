@@ -1466,6 +1466,9 @@ int bifrost_hd_found;          /* there is a pack */
 volatile int bifrost_hd_on = 1;  /* the setting: the pack's textures are shown */
 static int hd_on = 1;          /* for this picture */
 uint32_t bifrost_pack_name;    /* of the texture uploaded next */
+uint32_t bifrost_pack_xxh64;
+static SDL_SharedObject *hd_xxhash;
+uint64_t (*bifrost_xxh64)(const void *, size_t, uint64_t);
 typedef struct { uint32_t name, kind; uint16_t w, h; uint32_t size; uint64_t off; } HdTex;  /* kind: 1 no alpha, 2 alpha; its number of levels << 8 */
 static HdTex *hd_dir;
 typedef struct { GLuint tex; int levels, asked; uint32_t bytes; uint64_t used; } HdGl;
@@ -1699,7 +1702,18 @@ static void hd_open(void) {
         for (int l = 0; l < nl; l++) n += (size_t)((imax(1, t->w >> l) + 3) / 4) * (size_t)((imax(1, t->h >> l) + 3) / 4) * (size_t)bs;
         if (n != t->size || t->off + n > (uint64_t)st.st_size || (i && t->name <= hd_dir[i - 1].name)) goto bad;
     }
-    if (hd_start()) return;
+    if (hd_start()) {
+        const char *filename = strrchr(path, '/');
+        if (!strcmp(filename ? filename + 1 : path, "Definitive-GoS.aether")) {
+            hd_xxhash = SDL_LoadObject("libxxhash.so.0");
+            if (hd_xxhash)
+                bifrost_xxh64 = (uint64_t (*)(const void *, size_t, uint64_t))
+                    SDL_LoadFunction(hd_xxhash, "XXH64");
+            printf("[gpu] Definitive GoS texture hashes: %s\n",
+                   bifrost_xxh64 ? "XXH64 and quick" : "quick only (XXH64 unavailable)");
+        }
+        return;
+    }
 bad:
     fprintf(stderr, "[gpu] %s is not a texture pack this game can use\n", path);
     close(hd_fd);
@@ -1816,6 +1830,10 @@ void rt_gpu_texture_upload(uint64_t key, int w, int h, int levels, const uint32_
     }
     e->key = key;
     e->hd = hd_find(bifrost_pack_name);
+    if (bifrost_xxh64) {
+        const int xxh_match = hd_find(bifrost_pack_xxh64);
+        if (xxh_match) e->hd = xxh_match;
+    }
     if (e->hd && hd_on) hd_now(e->hd - 1);
     e->w = w;
     e->h = h;

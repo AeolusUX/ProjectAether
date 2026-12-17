@@ -1671,6 +1671,21 @@ static uint32_t pack_hash(const uint8_t *p, int bits, int bufw, int w, int h) {
     for (int y = 0; y < h; y++, p += bits * bufw / 8) r = r * 11 ^ pack_hash_run(p, (uint32_t)(bits * w) / 8);
     return r;
 }
+extern uint64_t (*bifrost_xxh64)(const void *, size_t, uint64_t);
+
+static uint32_t pack_hash_xxh64(const uint8_t *p, int bits, int bufw, int w, int h) {
+    const uint64_t seed = 0xBACD7814;
+    if (bufw <= w) {
+        const size_t bytes = (size_t)bits * (bufw * h + w - bufw) / 8;
+        return (uint32_t)bifrost_xxh64(p, bytes, seed);
+    }
+    const size_t row_bytes = (size_t)bits * w / 8;
+    const size_t stride = (size_t)bits * bufw / 8;
+    uint32_t hash = 0;
+    for (int y = 0; y < h; ++y, p += stride)
+        hash = (hash * 11) ^ (uint32_t)bifrost_xxh64(p, row_bytes, seed);
+    return hash;
+}
 
 /* Key of the current texture; decodes and uploads it when the GPU does not have it. The mip
  * levels go along when they form a chain of halving sizes (*levels says how many). */
@@ -1716,6 +1731,9 @@ static uint64_t gpu_texture(int *levels) {
         extern int bifrost_hd_found;
         extern uint32_t bifrost_pack_name;
         bifrost_pack_name = bifrost_hd_found ? pack_hash(R.tptr[0], bits, R.tbufw[0], w, h) : 0;
+        extern uint32_t bifrost_pack_xxh64;
+        if (bifrost_xxh64)
+            bifrost_pack_xxh64 = pack_hash_xxh64(R.tptr[0], bits, R.tbufw[0], w, h);
         static int names = -1;
         if (names < 0) names = getenv("BIFROST_PACK_NAMES") != NULL;
         if (names) {
