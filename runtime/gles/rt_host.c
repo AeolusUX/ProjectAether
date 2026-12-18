@@ -335,7 +335,8 @@ static SDL_Window *g_win;
 static SDL_Renderer *g_ren;
 static SDL_Texture *g_tex;
 static SDL_Gamepad *g_pads[8];
-static int g_quit, g_fullscreen;
+static volatile int g_quit;  /* volatile: also set by the signal handler */
+static int g_fullscreen;
 static uint64_t g_wall0, g_virt0, g_last_pump, g_title_t, g_title_frame, g_last_frame;
 static uint64_t g_skips_made, g_skipped_us;  /* virtual-time skips at a high frame rate (rt_host_idle) */
 static uint64_t g_skips_capped;              /* skips shortened (or left out) to keep the sound whole */
@@ -1025,7 +1026,7 @@ static void pump(void) {
     int ask = 0;
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
-        case SDL_EVENT_QUIT: g_quit = 1; break;  /* the close button, and Alt+F4 */
+        case SDL_EVENT_QUIT: if (!g_quit) printf("[host] asked to close (the window, Alt+F4 or the system)\n"); g_quit = 1; break;  /* the close button, and Alt+F4 */
         case SDL_EVENT_KEY_DOWN:
             if (e.key.repeat) break;
             if (e.key.key == SDLK_F4 && (e.key.mod & SDL_KMOD_ALT)) g_quit = 1;
@@ -1086,6 +1087,112 @@ static void software_instead(void) {
     rt_ge_set_renderer(1, 0);
 }
 
+#ifdef __linux__
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+/* Project Aether: Select + Start, and the system's own request to close (a signal from the launcher or the
+ * frontend), also work while the game loads or no longer answers. The game reads its buttons through SDL only
+ * between frames, so a thread reads them from the kernel as well (read only, shared: the game still gets them).
+ * BIFROST_WATCHDOG=0: off. */
+static volatile sig_atomic_t g_sig;
+static int64_t mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static volatile int64_t g_sig_ms;
+static void on_signal(int s) {
+    static const char m[] = "[host] the system asked the game to close (signal ";
+    char n[16];
+    int k = 0;
+    for (int v = s; v && k < 15; v /= 10) n[k++] = (char)('0' + v % 10);
+    ssize_t r = write(1, m, sizeof(m) - 1);
+    while (k) r = write(1, &n[--k], 1);
+    r = write(1, ")\n", 2);
+    (void)r;
+    if (!g_sig) g_sig_ms = mono_ms();
+    g_sig = s;
+    g_quit = 1;  /* the game closes at its next frame, as after the quit button */
+}
+static void *watchdog(void *arg) {
+    (void)arg;
+    struct pollfd fd[16];
+    int nfd = 0, sel[16] = { 0 }, start[16] = { 0 };
+    DIR *d = opendir("/dev/input");
+    for (struct dirent *e; d && nfd < 16 && (e = readdir(d));) {
+        if (strncmp(e->d_name, "event", 5)) continue;
+        char p[300];
+        snprintf(p, sizeof(p), "/dev/input/%s", e->d_name);
+        int f = open(p, O_RDONLY | O_NONBLOCK);
+        if (f < 0) continue;
+        unsigned char keys[KEY_MAX / 8 + 1];
+        memset(keys, 0, sizeof(keys));
+        if (ioctl(f, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) { close(f); continue; }
+#define HAS(k) (keys[(k) / 8] >> ((k) % 8) & 1)
+        /* Select and Start: their own codes, or (the R36S and others) the first two extra buttons */
+        if ((HAS(BTN_SELECT) && HAS(BTN_START)) || (HAS(BTN_TRIGGER_HAPPY1) && HAS(BTN_TRIGGER_HAPPY2))) fd[nfd++] = (struct pollfd){ f, POLLIN, 0 };
+        else close(f);
+#undef HAS
+    }
+    if (d) closedir(d);
+    printf("[host] watchdog on: %d controller%s read for Select + Start\n", nfd, nfd == 1 ? "" : "s");
+    int64_t held = 0;
+    for (;;) {
+        poll(fd, (nfds_t)nfd, 200);
+        for (int i = 0; i < nfd; i++) {
+            struct input_event ev;
+            while (read(fd[i].fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+                if (ev.type != EV_KEY) continue;
+                if (ev.code == BTN_SELECT || ev.code == BTN_TRIGGER_HAPPY1) sel[i] = ev.value != 0;
+                if (ev.code == BTN_START || ev.code == BTN_TRIGGER_HAPPY2) start[i] = ev.value != 0;
+            }
+        }
+        int both = 0;
+        for (int i = 0; i < nfd; i++) both |= sel[i] && start[i];
+        const int64_t now = mono_ms();
+        const uint64_t last = g_last_pump, quiet = last ? (now_us() - last) / 1000 : 0;  /* since the game last read its buttons */
+        held = both ? (held ? held : now) : 0;
+        if (held && now - held >= 1000 && last && quiet >= 1000) {
+            printf("[host] Select + Start while the game was not answering (no frame for %llu ms): closing it\n", (unsigned long long)quiet);
+            fflush(stdout);
+            _exit(0);
+        }
+        if (g_sig && now - g_sig_ms >= 3000) {
+            printf("[host] the game did not close within 3 s of the system's request (signal %d): closing it now\n", (int)g_sig);
+            fflush(stdout);
+            _exit(128 + g_sig);
+        }
+    }
+    return NULL;
+}
+static void watchdog_start(void) {
+    const char *e = getenv("BIFROST_WATCHDOG");
+    if (e && !strcmp(e, "0")) return;
+    if (!g_last_pump) g_last_pump = now_us();  /* a hang before the first frame counts from here */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);  /* after SDL_Init, which puts its own there */
+    sigaction(SIGHUP, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+    pthread_t t;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&a, 128 * 1024);
+    if (pthread_create(&t, &a, watchdog, NULL)) printf("[host] the watchdog could not start\n");
+    pthread_attr_destroy(&a);
+}
+#else
+static void watchdog_start(void) {}
+#endif
+
 int rt_host_init(const HostOptions *o) {
     g_o = *o;
     if (g_o.input && !load_script(g_o.input)) return 0;
@@ -1101,6 +1208,7 @@ int rt_host_init(const HostOptions *o) {
     SDL_SetHint(SDL_HINT_APP_NAME, "God of War PSP native port");
     SDL_SetHint(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4, "1");  /* Alt+F4 closes the window, as in any Windows program */
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { fprintf(stderr, "[host] SDL_Init: %s\n", SDL_GetError()); return 0; }
+    watchdog_start();
     int scale = g_o.scale > 0 ? g_o.scale : 2;
     int win_w = g_o.gpu && rt_gpu_opt.aspect > 0 ? (int)(DISP_H * scale * rt_gpu_opt.aspect + 0.5f) : DISP_W * scale;  /* --aspect */
     if (g_o.gpu) rt_gpu_gles_prepare_window();

@@ -4,6 +4,7 @@
  * Unimplemented functions return 0 and are logged the first time they are called. */
 #include <stdarg.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -194,6 +195,10 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
     {
         /* BIFROST_TEST_SAVE_AT=N: at frame N put the game's own "save game" request in its job slot, as a
          * save point does (its first save point is far into the level). For testing saves only. */
+        /* BIFROST_TEST_HANG_AT=N (tests of the watchdog): the game stops answering at frame N, as if it hung */
+        static int64_t hang = -1;
+        if (hang < 0) { const char *e = getenv("BIFROST_TEST_HANG_AT"); hang = e ? atoll(e) : 0; }
+        if (hang > 0 && g_frames == (uint64_t)hang) { rt_log("[display] test: the game hangs at frame %llu\n", (unsigned long long)g_frames); for (;;) sleep(1); }
         static int64_t at = -1;
         if (at < 0) { const char *e = getenv("BIFROST_TEST_SAVE_AT"); at = e ? atoll(e) : 0; }
         if (at > 0 && g_frames == (uint64_t)at) {
@@ -399,17 +404,38 @@ static void hle_ImposeGetLanguageMode(RtCtx *c) {
 }
 
 /* --- message dialog: completes at once with OK (save data: rt_savedata.c) ----------- */
+/* Project Aether: a question (Yes / No) is answered Yes, as the player would to go on, and the text goes to the log.
+ * SceUtilityMsgDialogParams: size at 0, result at 0x1C, mode at 0x30, the message at 0x38, options at 0x238,
+ * buttonPressed at 0x23C (1 yes, 2 no, 3 back). */
 static int g_msg_status;
+static uint32_t g_msg_params;
+static void msg_answer(void) {
+    const uint32_t p = g_msg_params;
+    if (!p || rt_r32(p) < 0x240u || !(rt_r32(p + 0x238) & 0x10u)) return;  /* 0x10: Yes and No buttons */
+    rt_w32(p + 0x1C, 0);
+    rt_w32(p + 0x23C, 1);
+}
 static int dialog_status(int *st) {
     int s = *st;
     if (s == 1) *st = 2;
     else if (s == 4) *st = 0;
     return s;
 }
-static void hle_MsgDialogInitStart(RtCtx *c) { g_msg_status = 1; rt_log("[utility] message dialog\n"); RET(0); }
+static void hle_MsgDialogInitStart(RtCtx *c) {
+    g_msg_status = 1;
+    g_msg_params = A0;
+    char text[128] = "";
+    if (A0 && rt_r32(A0) >= 0x240u) {
+        const char *m = (const char *)rt_ptr(A0 + 0x38);
+        for (int i = 0; i < 127 && m[i]; i++) text[i] = m[i] == '\n' ? ' ' : m[i];
+        rt_log("[utility] message dialog (mode %u, options %08X): \"%s\"\n", rt_r32(A0 + 0x30), rt_r32(A0 + 0x238), text);
+        if (rt_r32(A0 + 0x238) & 0x10u) rt_log("[utility]   a Yes / No question: answered Yes\n");
+    } else rt_log("[utility] message dialog\n");
+    RET(0);
+}
 static void hle_MsgDialogGetStatus(RtCtx *c) { RET(dialog_status(&g_msg_status)); }
-static void hle_MsgDialogUpdate(RtCtx *c) { if (g_msg_status == 2) g_msg_status = 3; RET(0); }
-static void hle_MsgDialogShutdownStart(RtCtx *c) { g_msg_status = 4; RET(0); }
+static void hle_MsgDialogUpdate(RtCtx *c) { if (g_msg_status == 2) { g_msg_status = 3; msg_answer(); } RET(0); }
+static void hle_MsgDialogShutdownStart(RtCtx *c) { msg_answer(); g_msg_status = 4; RET(0); }
 /* --- modules / process ------------------------------------------------------------ */
 static void hle_LoadModule(RtCtx *c) {
     rt_log("[module] load \"%s\" (system module: emulated by HLE)\n", A0 ? (const char *)rt_ptr(A0) : "");

@@ -65,6 +65,8 @@ gpu_restore() {
 }
 stop_game() {
   stop_status=$1
+  # the frontend or the system asks the game to close: in the log, for support
+  echo "launcher: the system asked the game to close (signal $(($1 - 128)))" >>play.log
   [ -z "$game_pid" ] || kill -TERM "$game_pid" 2>/dev/null || true
 }
 trap gpu_restore EXIT

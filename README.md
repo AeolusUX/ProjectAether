@@ -40,7 +40,7 @@ The buttons follow the PlayStation layout by position, whatever letters are prin
 | L1 + R1 + left stick | Roll |
 | Hold R2 | Fast forward |
 | **FN**, or **L2 + R2** together | Open or close the settings menu |
-| **Select + Start** | Close the game |
+| **Select + Start** | Close the game. Hold it for a second to close it during a load or if it stops responding |
 
 ## Installing
 
