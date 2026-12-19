@@ -3,8 +3,8 @@
 #   /work/in, /work/out: as for build.sh   /work/repo: this repository   /work/upstream: gow-psp-recomp   /work/pkg: the result
 set -euo pipefail
 case ${1:-coo} in
-    coo) port_id=aethercoo; game_id=UCUS98653; title='Chains of Olympus' ;;
-    gos) port_id=aethergos; game_id=UCUS98737; title='Ghost of Sparta' ;;
+    coo) port_id=aethercoo; game_id=UCUS98653; title='Chains of Olympus'; releasedate=20080304T000000 ;;
+    gos) port_id=aethergos; game_id=UCUS98737; title='Ghost of Sparta'; releasedate=20101102T000000 ;;
     *) echo "Usage: $0 [coo|gos]" >&2; exit 2 ;;
 esac
 A=/work/pkg/$port_id
@@ -87,6 +87,12 @@ cp /work/upstream/LICENSE $A/licenses/gow-psp-recomp-GPL-3.0.txt
 cp /work/repo/port/ui/RussoOne-OFL.txt $A/licenses/
 cp $O/libc6-copyright.txt $A/licenses/glibc-2.28.txt
 for p in gcc-14 binutils tcc libc6 libgmp10 libmpfr6 libmpc3 libisl23 libzstd1 zlib1g; do [ -f /usr/share/doc/$p/copyright ] && cp -L /usr/share/doc/$p/copyright $A/licenses/$p.txt; done
+# one LICENSE.<component>.txt per bundled library PortMaster checks for by name
+cp /work/in/usr/share/doc/libsdl3-0/copyright $A/licenses/LICENSE.sdl3.txt
+cp -L /usr/share/doc/libc6/copyright $A/licenses/LICENSE.ld-linux-aarch64.txt
+cp -L /usr/share/doc/libbinutils/copyright $A/licenses/LICENSE.bfd.txt
+cp -L /usr/share/doc/libsframe1/copyright $A/licenses/LICENSE.sframe.txt
+cp -L /usr/share/doc/libjansson4/copyright $A/licenses/LICENSE.jansson.txt
 echo "Put your own God of War: $title ISO (US version, $game_id) in this folder." >$A/gamedata/README.txt
 cat >$A/textures/README.txt <<T
 HD textures (optional). Put a PPSSPP texture pack for $game_id here: its textures.ini and the folders next to it,
@@ -118,7 +124,7 @@ cat >"$A/port.json" <<J
         "genres": ["action", "adventure"],
         "image": {"screenshot": "screenshot.jpg", "cover": "cover.jpg"},
         "rtr": false,
-        "exp": true,
+        "exp": false,
         "runtime": [],
         "store": [],
         "availability": "paid",
@@ -136,12 +142,13 @@ cat >"$A/gameinfo.xml" <<X
     <name>God of War: $title</name>
     <desc>$desc</desc>
     <developer>Project Aether</developer>
+    <releasedate>$releasedate</releasedate>
     <genre>Action</genre>
     <image>./$port_id/cover.jpg</image>
   </game>
 </gameList>
 X
-cat >"$A/$port_id.md" <<M
+cat >"$A/README.md" <<M
 ## Notes
 
 Project Aether: God of War: $title on Linux handhelds. Not an official PortMaster port.

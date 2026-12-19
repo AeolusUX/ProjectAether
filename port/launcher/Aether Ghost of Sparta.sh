@@ -1,5 +1,4 @@
 #!/bin/bash
-# Project Aether: God of War: Ghost of Sparta (native). The first launch builds the game from your ISO.
 
 XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 
@@ -17,14 +16,18 @@ source $controlfolder/control.txt
 [ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
 get_controls
 
+# Project Aether: God of War: Ghost of Sparta (native). The first launch builds the game from your ISO.
 # The game reads the gamepad itself and closes on Select + Start, also during a load or a hang.
+# gptokeyb2 only adds the firmware's hotkey exit (L3 or Guide on some devices).
+
 GAMEDIR="$(cd "$(dirname "$0")" && pwd)/aethergos"
-cd "$GAMEDIR" || exit 1
+cd $GAMEDIR
 > "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
 
 [ -n "${sdl_controllerconfig:-}" ] && export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 chmod +x play.sh setup-ui hdpack setup/*.sh tools/bin/* tools/lib/ld-linux-aarch64.so.1 2>/dev/null
 
+$GPTOKEYB2 "aethergos" &
 pm_platform_helper "$GAMEDIR/build/aethergos"
 ./play.sh
 
