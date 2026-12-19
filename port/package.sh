@@ -3,8 +3,8 @@
 #   /work/in, /work/out: as for build.sh   /work/repo: this repository   /work/upstream: gow-psp-recomp   /work/pkg: the result
 set -euo pipefail
 case ${1:-coo} in
-    coo) port_id=aether-coo; game_id=UCUS98653; title='Chains of Olympus' ;;
-    gos) port_id=aether-gos; game_id=UCUS98737; title='Ghost of Sparta' ;;
+    coo) port_id=aethercoo; game_id=UCUS98653; title='Chains of Olympus' ;;
+    gos) port_id=aethergos; game_id=UCUS98737; title='Ghost of Sparta' ;;
     *) echo "Usage: $0 [coo|gos]" >&2; exit 2 ;;
 esac
 A=/work/pkg/$port_id
@@ -18,10 +18,15 @@ apt-get update >/dev/null
 apt-get install -y --no-install-recommends gcc-14 binutils tcc libc6-dev libstdc++-14-dev libgles-dev python3 >/dev/null
 R=/work/in/.local/share/project-bifrost
 L=/usr/lib/aarch64-linux-gnu; G=/usr/lib/gcc/aarch64-linux-gnu/14
+# glibc 2.28 from Debian 10 (docker/glibc-2.28/get.sh), as the Dragon's Crown port: the game and the setup screen link against it,
+# so they also start on firmwares older than this container
+O=/work/in/glibc-2.28
+[ -f $O/libc.so.6 ] || { echo "Run docker/glibc-2.28/get.sh first: $O is missing." >&2; exit 1; }
+OLD_GLIBC="-include /work/repo/runtime/gles/glibc-compat.h -B $O -L $O"
 mkdir -p $A/{gamedata,textures,lib,runtime,tools/bin,tools/lib,setup/recomp,setup/include,setup/include-gcc,setup/include-tcc,licenses}
 cp "/work/repo/port/launcher/$launcher" /work/pkg/
 cp /work/repo/port/launcher/play.sh /work/repo/port/ui/RussoOne-Regular.ttf $A/
-if [ "$port_id" = aether-coo ]; then cp /work/repo/port/ui/logo.png "$A/"; fi
+if [ "$port_id" = aethercoo ]; then cp /work/repo/port/ui/logo.png "$A/"; fi
 cp /work/repo/port/launcher/{settings-default,controls}.txt $A/setup/
 cp /work/repo/runtime/gles/roboto-LICENSE.txt $A/licenses/Roboto-Apache-2.0.txt
 cp /work/repo/port/setup/{setup.sh,translate.py,game.sh} $A/setup/
@@ -29,7 +34,7 @@ cp /work/repo/port/setup/include/*.h $A/setup/include/
 cp /work/upstream/recomp/{allegrex,emitc,pspelf}.py /work/upstream/recomp/runtime_funcs.json $A/setup/recomp/
 printf '%s\n' "$game_id" >"$A/setup/game-id"
 cp "/work/upstream/re/out/recomp/${game_id}_EBOOT.BIN.recomp.json" "$A/setup/$game_id.recomp.json"
-if [ "$port_id" = aether-gos ]; then
+if [ "$port_id" = aethergos ]; then
     # UCUS98737 guest functions sampled on the Atlantis deck and during the opening fight.
     cp /work/repo/port/setup/hot-functions-gos.txt "$A/setup/hot-functions.txt"
     sed -i -e 's/^glow=.*/glow=full/' -e 's/^smoke=.*/smoke=full/' -e 's/^shadows=.*/shadows=on/' "$A/setup/settings-default.txt"
@@ -61,21 +66,26 @@ cp -L /lib/ld-linux-aarch64.so.1 $A/tools/lib/
 # the runtime's objects and the libraries to link against
 cp /work/out/rt/{rt_host,rt_gpu_gles,gl_proxy,bifrost_timeline,bifrost_prof,rt_audio-r36s,rt_stretch,rt_hle-r36s,rt_gesoft-r36s,rt_thread-r36s,rt_ge,rt_vfpu,rt_sas,rt_mpeg-r36s,rt_frames-r36s,bifrost_runinfo}.o $A/runtime/
 cp $R/ge-rebuild.CeQYHJ/bundle/lib/*.a $A/runtime/
-if [ "$port_id" = aether-gos ]; then
+if [ "$port_id" = aethergos ]; then
     # Pair upstream's Vortex fix with the function map from the same checkout.
-    aarch64-linux-gnu-gcc-14 -O2 -ffp-contract=off -c /work/upstream/runtime/rt_gamefix.c -o "$A/runtime/rt_gamefix.o"
+    aarch64-linux-gnu-gcc-14 -O2 -ffp-contract=off -include /work/repo/runtime/gles/glibc-compat.h -c /work/upstream/runtime/rt_gamefix.c -o "$A/runtime/rt_gamefix.o"
 fi
-cp $L/{crt1,crti,crtn}.o $L/libc_nonshared.a $G/{crtbegin.o,crtend.o,libgcc.a} $A/runtime/
-cp -L $L/{libc.so.6,libm.so.6,libgcc_s.so.1,libstdc++.so.6,libGLESv2.so.2} $A/runtime/
+cp $O/{crt1,crti,crtn}.o $O/libc_nonshared.a $G/{crtbegin.o,crtend.o,libgcc.a} $A/runtime/
+cp -L $O/{libc.so.6,libm.so.6,libpthread.so.0,libdl.so.2} $A/runtime/
+cp -L $L/{libgcc_s.so.1,libstdc++.so.6,libGLESv2.so.2} $A/runtime/
 cp /work/in/usr/lib/aarch64-linux-gnu/libSDL3.so.0.4.16 $A/lib/libSDL3.so.0
 # a .a with the same members as a replaced object is searched last, as in build.sh
 libs=$(while IFS= read -r i; do case "$i" in lib/lib*.a) echo "${i#lib/}";; esac; done <$R/ge-rebuild.CeQYHJ/bundle/link-inputs.txt | tr '\n' ' ')
 objs=$(cd $A/runtime && ls rt_*.o gl_proxy.o bifrost_*.o | tr '\n' ' ')
-echo "-dynamic-linker /lib/ld-linux-aarch64.so.1 --hash-style=gnu --eh-frame-hdr --allow-shlib-undefined -z noexecstack --strip-debug crt1.o crti.o crtbegin.o @GAME@ $objs $libs ../lib/libSDL3.so.0 libGLESv2.so.2 libstdc++.so.6 libm.so.6 libgcc.a libgcc_s.so.1 libc.so.6 libc_nonshared.a libgcc.a crtend.o crtn.o" >$A/runtime/link.rsp
-aarch64-linux-gnu-gcc-14 -O2 -I $R/ge-rebuild.CeQYHJ/include /work/repo/port/ui/setup-ui.c -o $A/setup-ui $A/lib/libSDL3.so.0 -lm -Wl,--allow-shlib-undefined
-aarch64-linux-gnu-gcc-14 -O3 -std=gnu11 -w -mcpu=cortex-a35 -pthread /work/repo/tools/hdpack/hdpack.c -o $A/hdpack -lm
+echo "-dynamic-linker /lib/ld-linux-aarch64.so.1 --hash-style=gnu --eh-frame-hdr --allow-shlib-undefined -z noexecstack --strip-debug crt1.o crti.o crtbegin.o @GAME@ $objs $libs ../lib/libSDL3.so.0 libGLESv2.so.2 libstdc++.so.6 libm.so.6 libgcc.a libgcc_s.so.1 libpthread.so.0 libdl.so.2 libc.so.6 libc_nonshared.a libgcc.a crtend.o crtn.o" >$A/runtime/link.rsp
+aarch64-linux-gnu-gcc-14 -O2 $OLD_GLIBC -I $R/ge-rebuild.CeQYHJ/include /work/repo/port/ui/setup-ui.c -o $A/setup-ui $A/lib/libSDL3.so.0 -lm -Wl,--allow-shlib-undefined
+aarch64-linux-gnu-gcc-14 -O3 -std=gnu11 -w -mcpu=cortex-a35 -pthread $OLD_GLIBC /work/repo/tools/hdpack/hdpack.c -o $A/hdpack -lm
+for f in $A/setup-ui $A/hdpack; do  # fail here rather than on an older handheld
+    if objdump -T "$f" | grep -qE 'GLIBC_2\.(29|[3-9][0-9])'; then echo "$f needs glibc newer than 2.28" >&2; exit 1; fi
+done
 cp /work/upstream/LICENSE $A/licenses/gow-psp-recomp-GPL-3.0.txt
 cp /work/repo/port/ui/RussoOne-OFL.txt $A/licenses/
+cp $O/libc6-copyright.txt $A/licenses/glibc-2.28.txt
 for p in gcc-14 binutils tcc libc6 libgmp10 libmpfr6 libmpc3 libisl23 libzstd1 zlib1g; do [ -f /usr/share/doc/$p/copyright ] && cp -L /usr/share/doc/$p/copyright $A/licenses/$p.txt; done
 echo "Put your own God of War: $title ISO (US version, $game_id) in this folder." >$A/gamedata/README.txt
 cat >$A/textures/README.txt <<T
@@ -85,6 +95,70 @@ After a change to the pack only the changed pictures are converted. Empty this f
 own textures. Only packs with .png or .dds (DXT5) files and "hash = quick" work.
 A .aether file made with tools/hdpack on a PC works too, without a pack next to it.
 T
+# PortMaster's layout: its metadata files go inside the port folder, as PortMaster places them on install
+
+# the cover: box art from /work/in/cover-coo.jpg (640x480, kept out of the repository: it is Sony's art),
+# else the Aether logo with the game's name
+if [ -f "/work/in/cover-$1.jpg" ]; then cp "/work/in/cover-$1.jpg" "$A/cover.jpg"; else cp "/work/repo/port/portmaster/cover-$1.jpg" "$A/cover.jpg"; fi
+# a real capture from the handheld, kept outside the repository: /work/in/screenshot-coo.jpg, 640x480; else the cover
+if [ -f "/work/in/screenshot-$1.jpg" ]; then cp "/work/in/screenshot-$1.jpg" "$A/screenshot.jpg"; else cp "$A/cover.jpg" "$A/screenshot.jpg"; fi
+desc="God of War: $title, as a native ARM64 port with OpenGL ES. The first launch builds the game from your own ISO."
+inst="Put your own God of War: $title ISO or CHD (US version, $game_id) in ports/$port_id/gamedata. The first launch builds the game on the handheld, which takes a few minutes."
+cat >"$A/port.json" <<J
+{
+    "version": 4,
+    "name": "$port_id.zip",
+    "items": ["$launcher", "$port_id"],
+    "items_opt": [],
+    "attr": {
+        "title": "God of War: $title (Project Aether)",
+        "porter": ["AeolusUX"],
+        "desc": "$desc",
+        "inst": "$inst",
+        "genres": ["action", "adventure"],
+        "image": {"screenshot": "screenshot.jpg", "cover": "cover.jpg"},
+        "rtr": false,
+        "exp": true,
+        "runtime": [],
+        "store": [],
+        "availability": "paid",
+        "reqs": [],
+        "arch": ["aarch64"],
+        "min_glibc": "2.28"
+    }
+}
+J
+cat >"$A/gameinfo.xml" <<X
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./$launcher</path>
+    <name>God of War: $title</name>
+    <desc>$desc</desc>
+    <developer>Project Aether</developer>
+    <genre>Action</genre>
+    <image>./$port_id/cover.jpg</image>
+  </game>
+</gameList>
+X
+cat >"$A/$port_id.md" <<M
+## Notes
+
+Project Aether: God of War: $title on Linux handhelds. Not an official PortMaster port.
+
+$inst Supply only a disc image of a copy you own: the package contains no game files and no game code.
+
+Thanks to the gow-psp-recomp project, which this port builds on, and to the PortMaster team for the launcher conventions.
+Source and issues: https://github.com/AeolusUX/ProjectAether
+
+## Controls
+
+| Button | Action |
+|--|--|
+| FN, or L2 + R2 | Settings menu |
+| Hold R2 | Fast forward |
+| Select + Start | Close the game (hold for a second during a load) |
+M
 cat $A/setup/{translate.py,hot-functions.txt,game-id,"$game_id".recomp.json,recomp/*,include/*,include-gcc/*,include-tcc/*} $A/tools/bin/{cc1,tcc} | sha256sum | cut -c1-16 >$A/setup/CODE_VERSION
 (cd $A && find . -type f ! -name VERSION | sort | xargs sha256sum | sha256sum | cut -c1-16 >/tmp/v && mv /tmp/v VERSION)
 chmod +x "/work/pkg/$launcher" $A/*.sh $A/setup/*.sh $A/setup-ui $A/hdpack $A/tools/bin/* $A/tools/lib/ld-linux-aarch64.so.1

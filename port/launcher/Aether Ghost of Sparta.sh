@@ -1,14 +1,31 @@
 #!/bin/bash
 # Project Aether: God of War: Ghost of Sparta (native). The first launch builds the game from your ISO.
-if [ -d /opt/system/Tools/PortMaster ]; then controlfolder=/opt/system/Tools/PortMaster
-elif [ -d /opt/tools/PortMaster ]; then controlfolder=/opt/tools/PortMaster
-elif [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/PortMaster" ]; then controlfolder=${XDG_DATA_HOME:-$HOME/.local/share}/PortMaster
-else controlfolder=/roms/ports/PortMaster; fi
-source "$controlfolder/control.txt"
-[ -f "$controlfolder/mod_${CFW_NAME}.txt" ] && source "$controlfolder/mod_${CFW_NAME}.txt"
+
+XDG_DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+
+if [ -d "/opt/system/Tools/PortMaster/" ]; then
+  controlfolder="/opt/system/Tools/PortMaster"
+elif [ -d "/opt/tools/PortMaster/" ]; then
+  controlfolder="/opt/tools/PortMaster"
+elif [ -d "$XDG_DATA_HOME/PortMaster/" ]; then
+  controlfolder="$XDG_DATA_HOME/PortMaster"
+else
+  controlfolder="/roms/ports/PortMaster"
+fi
+
+source $controlfolder/control.txt
+[ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source "${controlfolder}/mod_${CFW_NAME}.txt"
 get_controls
+
+# The game reads the gamepad itself and closes on Select + Start, also during a load or a hang.
+GAMEDIR="$(cd "$(dirname "$0")" && pwd)/aethergos"
+cd "$GAMEDIR" || exit 1
+> "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
+
 [ -n "${sdl_controllerconfig:-}" ] && export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
-GAMEDIR=$(cd "$(dirname "$0")" && pwd)/aether-gos
-pm_platform_helper "$GAMEDIR/build/aether-gos"
-"$GAMEDIR/play.sh"
+chmod +x play.sh setup-ui hdpack setup/*.sh tools/bin/* tools/lib/ld-linux-aarch64.so.1 2>/dev/null
+
+pm_platform_helper "$GAMEDIR/build/aethergos"
+./play.sh
+
 pm_finish

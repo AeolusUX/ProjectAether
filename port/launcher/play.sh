@@ -5,6 +5,7 @@ cd "$(dirname "$0")" || exit 1
 port=$PWD
 source setup/game.sh || exit 1
 export AETHER_GAME_TITLE="$game_title" AETHER_PORT_ID="$port_id"
+move_old_install
 mkdir -p save gamedata build textures
 # the player's settings: made from the defaults when missing, so an update leaves them alone
 [ -f settings.txt ] || cp setup/settings-default.txt settings.txt

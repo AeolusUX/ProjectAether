@@ -44,13 +44,13 @@ The buttons follow the PlayStation layout by position, whatever letters are prin
 
 ## Installing
 
-1. Copy `Aether Chains of Olympus.sh` and the `aether-coo` folder from the package into the handheld's `ports` folder.
-2. Put your own *Chains of Olympus* ISO (US version, `UCUS98653`) in `ports/aether-coo/gamedata`. CSO files do not work.
+1. Copy `Aether Chains of Olympus.sh` and the `aethercoo` folder from the package into the handheld's `ports` folder. Until December 2026 the folder was called `aether-coo`. The first launch moves your ISO, saves, settings and texture pack from it, then removes it. If something can't be moved, the old folder stays, and `ports/aethercoo/move.log` says what is left.
+2. Put your own *Chains of Olympus* ISO (US version, `UCUS98653`) in `ports/aethercoo/gamedata`. CSO files do not work.
 3. Plug in the charger and start the game from the **Ports** menu. If the first-launch build is stopped, it continues the next time.
 
 ### Settings
 
-Press **FN**, or **L2 + R2** together, in the game to open the settings menu. It also shows the battery level and the time, and can quit the game. The game pauses, changes work at once, and they are saved to `ports/aether-coo/settings.txt`. You can also edit that file while the game is closed.
+Press **FN**, or **L2 + R2** together, in the game to open the settings menu. It also shows the battery level and the time, and can quit the game. The game pauses, changes work at once, and they are saved to `ports/aethercoo/settings.txt`. You can also edit that file while the game is closed.
 
 | Setting | Values | Default | What it does |
 |---|---|---|---|
@@ -72,14 +72,14 @@ Press **FN**, or **L2 + R2** together, in the game to open the settings menu. It
 The game can use an HD texture pack made for PPSSPP. Packs are not included: you need your own.
 
 1. Close the game.
-2. Copy the pack into `ports/aether-coo/textures`, so that `textures.ini` and the folders next to it are in that folder. Copying the pack's whole `UCUS98653` folder there works too.
+2. Copy the pack into `ports/aethercoo/textures`, so that `textures.ini` and the folders next to it are in that folder. Copying the pack's whole `UCUS98653` folder there works too.
 3. Start the game. A converting screen shows first, then the game starts with the new textures.
 
 The pack is converted once. When you change the pack, the next launch converts only the pictures that changed. You can stop it with Select + Start, and it continues the next time.
 
 To go back to the game's own textures, empty the folder and start the game again.
 
-The pack has to be for the US version (`UCUS98653`), with `hash = quick` in its `textures.ini` and `.png` or `.dds` (DXT5) files. Textures larger than 512 pixels are made smaller. Anything the pack does not cover keeps the game's own texture. `ports/aether-coo/textures.log` lists the pictures that were left out because they are missing or are not real `.png` or `.dds` files.
+The pack has to be for the US version (`UCUS98653`), with `hash = quick` in its `textures.ini` and `.png` or `.dds` (DXT5) files. Textures larger than 512 pixels are made smaller. Anything the pack does not cover keeps the game's own texture. `ports/aethercoo/textures.log` lists the pictures that were left out because they are missing or are not real `.png` or `.dds` files.
 
 **Converting on a PC (optional).** [tools/hdpack](tools/hdpack/hdpack.c) is the same converter. On Linux, or in a Linux container:
 
@@ -88,22 +88,24 @@ gcc -O3 -pthread hdpack.c -lm -o hdpack
 ./hdpack PACK_FOLDER my-pack.aether
 ```
 
-`PACK_FOLDER` is the folder with `textures.ini`. Copy only `my-pack.aether` into `ports/aether-coo/textures`, without the pack: it is much smaller to copy, and the handheld has nothing to convert.
+`PACK_FOLDER` is the folder with `textures.ini`. Copy only `my-pack.aether` into `ports/aethercoo/textures`, without the pack: it is much smaller to copy, and the handheld has nothing to convert.
 
 ## Ghost of Sparta
 
-Install `Aether Ghost of Sparta.sh` and the `aether-gos` folder under `ports`.
-Put your own US Ghost of Sparta ISO (`UCUS98737`) in `ports/aether-gos/gamedata`.
+Install `Aether Ghost of Sparta.sh` and the `aethergos` folder under `ports`.
+Put your own US Ghost of Sparta ISO (`UCUS98737`) in `ports/aethergos/gamedata`.
 Launch **Aether Ghost of Sparta** from the Ports menu to build it on the handheld.
-Its build files, saves, settings, texture packs and logs live under `aether-gos`.
+Its build files, saves, settings, texture packs and logs live under `aethergos`.
 
 ## Building
 
 You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream libraries. The libraries are not in this repository.
 
+0. Fetch the C library files the port links against, once: `docker run --rm --platform linux/arm64 -v <repo>:/work/repo -v <inputs>/glibc-2.28:/out debian:buster-slim bash /work/repo/docker/glibc-2.28/get.sh`. They are glibc 2.28 from Debian 10, the same floor as the Dragon's Crown port, so the game also starts on firmwares older than the build container. `package.sh` reads them from `/work/in/glibc-2.28`.
 1. Build the runtime as described in [docker/arm64-build](docker/arm64-build/README.md). That build also makes a development binary, which needs the game code generated from your own copy of the game.
 2. Run `port/package.sh` in an ARM64 `debian:trixie-slim` container to make the port folder. The folders it expects are listed at the top of the script. It also needs an ARM64 build of upstream's `gow_disc` in `/work/tools-in`.
    Pass `coo` for Chains of Olympus (the default) or `gos` for Ghost of Sparta.
+   The port folder follows PortMaster's layout: it holds `port.json`, `gameinfo.xml`, a readme named after the folder, `cover.jpg` and `screenshot.jpg`. For a cover with the box art, put a 640x480 `/work/in/cover-coo.jpg` (or `-gos`) there; without one it is the Aether logo. For the screenshot, put a 640x480 capture from the handheld at `/work/in/screenshot-coo.jpg` (or `-gos`); without one the cover is used. Keep captures out of this repository.
    Use a fresh destination for the selected game. The output directory can contain the other game.
    The Ghost of Sparta build needs upstream's US disc function map and the Vortex fix in `runtime/rt_gamefix.c` from the same checkout.
 

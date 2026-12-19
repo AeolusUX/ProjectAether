@@ -22,7 +22,7 @@ ls $S/generated/*.c | xargs -P "$JOBS" -I{} sh -c '
   if [ ! -f "$o" ] || [ {} -nt "$o" ]; then $CC $GEN_F -c {} -o "$o.tmp" && mv "$o.tmp" "$o" && echo "compiled $b"; fi'
 
 # the R36S runtime files of this repository
-F="-std=c11 -O3 -mcpu=cortex-a35 -fno-strict-aliasing -pthread -DGOW_HAVE_SDL ${EXTRA_CFLAGS:-} -I $G -I $R/ge-rebuild.CeQYHJ/include -I $R/ge-rebuild.CeQYHJ/source/runtime"
+F="-std=c11 -O3 -mcpu=cortex-a35 -fno-strict-aliasing -pthread -DGOW_HAVE_SDL -include $G/glibc-compat.h ${EXTRA_CFLAGS:-} -I $G -I $R/ge-rebuild.CeQYHJ/include -I $R/ge-rebuild.CeQYHJ/source/runtime"
 #
 # PGO=gen builds with instrumentation (objects in out/pgo, binary out/native-gen): run it on the
 # handheld with GCOV_PREFIX set, copy the .gcda files to out/pgo, and the next normal build uses them.

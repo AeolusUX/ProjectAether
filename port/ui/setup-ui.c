@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
     const char *title = getenv("AETHER_GAME_TITLE");
     const char *port_id = getenv("AETHER_PORT_ID");
     if (!title) title = "Chains of Olympus";
-    if (!port_id) port_id = "aether-coo";
+    if (!port_id) port_id = "aethercoo";
     int pid = atoi(argv[2]), failed = 0, pct = 0;
     float shown = 0;
     char msg[256] = "Starting";
