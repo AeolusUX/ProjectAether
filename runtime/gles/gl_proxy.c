@@ -221,6 +221,7 @@ static void pt_push(const PxPresent *p, GLsync f, int quit, int again) {
 #include "osd_font.h"
 volatile int bifrost_osd_fps = -1, bifrost_osd_speed = -1;
 volatile int bifrost_osd_on, bifrost_was_paused, bifrost_smooth, bifrost_full;
+extern volatile float bifrost_lift[4];  /* rt_gpu_gles.c */
 #define OSD_CHARS "0123456789 FPS%*"  /* *: drawn as a bullet */
 enum { OSD_N = sizeof(OSD_CHARS) - 1 };
 static void osd_draw(const PxWindow *w) {
@@ -532,9 +533,11 @@ static void *pt_thread(void *u) {
             glViewport(p.vp[0], p.vp[1], p.vp[2], p.vp[3]);
             glUniform4fv(pt_w.u_src, 1, p.src);
             glUniform2fv(pt_w.u_size, 1, p.size);
+            glUniform4f(pt_w.u_lift, bifrost_lift[0], bifrost_lift[1], bifrost_lift[2], bifrost_lift[3]);
             glBindTexture(GL_TEXTURE_2D, p.tex);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
+        glUniform4f(pt_w.u_lift, 1.0f, 1.0f, 1.0f, 1.0f);  /* the overlays as they are */
         osd_draw(&pt_w);
         menu_draw(&pt_w);
         /* BIFROST_WINDOW_SHOT=N: the window as shown at the Nth swap, overlay included, into window-shot-WxH.rgba

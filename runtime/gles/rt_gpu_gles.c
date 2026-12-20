@@ -268,7 +268,7 @@ static void ar_next_frame(void) {
 }
 static GLuint g_copy;
 static GLint c_off;
-static GLint u_scr, u_mode, u_env, u_fogcol, u_fixa, u_zr, u_uvx, p_src, p_size;
+static GLint u_scr, u_mode, u_env, u_fogcol, u_fixa, u_zr, u_uvx, p_src, p_size, p_lift;
 
 /* hardware transform (rt_gpu_hw.h): its program, vertex arrays with an index buffer, and the
  * per-draw parameter blocks, uploaded at each flush into the next texture of a ring */
@@ -586,8 +586,10 @@ static const char k_present_vs[] =
     "}\n";
 static const char k_present_fs[] =
     "#version 300 es\n"
-    "precision mediump float; in highp vec2 v_uv; out vec4 o; uniform sampler2D u_tex;\n"
-    "void main() { o = vec4(texture(u_tex, v_uv).rgb, 1.0); }\n";
+    "precision mediump float; in highp vec2 v_uv; out vec4 o; uniform sampler2D u_tex; uniform vec4 u_lift;\n"
+    "void main() { o = vec4(min(pow(texture(u_tex, v_uv).rgb, vec3(u_lift.w)) * u_lift.rgb, 1.0), 1.0); }\n";
+/* the brightness lift with the glow off (red, green and blue gain, gamma; all 1 = none): set by the settings (rt_host.c) */
+volatile float bifrost_lift[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 
 /* a render-target region into a snapshot texture, pixel for pixel, as a draw: on Mali a draw into
  * another framebuffer is queued, where glBlitFramebuffer out of the current one waits for the GPU */
@@ -936,6 +938,8 @@ int rt_gpu_init(void *window, const char *driver) {
     glUniform1i(glGetUniformLocation(g_present, "u_tex"), 0);
     p_src = glGetUniformLocation(g_present, "u_src");
     p_size = glGetUniformLocation(g_present, "u_size");
+    p_lift = glGetUniformLocation(g_present, "u_lift");
+    glUniform4f(p_lift, 1.0f, 1.0f, 1.0f, 1.0f);
 
     glGenVertexArrays(1, &g_empty_vao);
     /* a ring of vertex buffers, each with its own vertex array: re-filling a buffer the GPU may
@@ -2981,6 +2985,7 @@ static void draw_to_window(int ti, int x, int y) {
     use_prog(g_present);
     glUniform4f(p_src, (float)x, (float)y, (float)(x + pw), (float)(y + ph));
     glUniform2f(p_size, (float)t->w, (float)t->h);
+    glUniform4f(p_lift, bifrost_lift[0], bifrost_lift[1], bifrost_lift[2], bifrost_lift[3]);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, t->tex);
     glBindSampler(0, rt_gpu_opt.nearest ? g_point : g_linear);
@@ -3143,7 +3148,7 @@ int bifrost_ge_threaded(void) {
         g_threaded = g_on && e && atoi(e) > 0;
         if (g_threaded) {
             SDL_GL_MakeCurrent(g_win, NULL);
-            { PxWindow pw = { g_present, rt_gpu_opt.nearest ? g_point : g_linear, g_point, g_linear, p_src, p_size, rt_gpu_opt.vsync ? 1 : 0 };
+            { PxWindow pw = { g_present, rt_gpu_opt.nearest ? g_point : g_linear, g_point, g_linear, p_src, p_size, rt_gpu_opt.vsync ? 1 : 0, p_lift };
               const char *gt = getenv("BIFROST_GL_THREAD"); if (gt && atoi(gt) > 0 && !px_start(g_win, g_ctx, &pw)) SDL_GL_MakeCurrent(g_win, g_ctx); }
             if (pthread_create(&g_worker, NULL, ge_worker, NULL) != 0) { SDL_GL_MakeCurrent(g_win, g_ctx); g_threaded = 0; }
             else printf("[gpu] display lists run on a thread of their own\n");

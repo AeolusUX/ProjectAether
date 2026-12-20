@@ -633,7 +633,7 @@ static int confirm_quit(void) {
  * BIFROST_SETTINGS: a text file of name=value lines, read at the start; the menu changes it.
  * BIFROST_OSD=1 or 0 decides about the frame rate display whatever the file says (tests). Without a
  * settings file the game is as it was made: shadows on, the --controls buttons. */
-static int s_fps, s_shadows = 1, s_blur = 1, s_glow = 1, s_smoke, s_res, s_smooth, s_full, s_volume = 10, s_roll, s_hd = 1;
+static int s_fps, s_shadows, s_blur, s_glow, s_smoke = 1, s_res, s_smooth, s_full, s_volume = 10, s_roll, s_hd, s_mist = 1, s_rain = -1;  /* rain: -1 until the settings or a preset decide */  /* the Low defaults */
 enum { NBTN = 7, B_FAST = 6 };  /* Cross to R of the game, and fast forward */
 static int normal_btn(int i) { return i == B_FAST ? 7 : i; }  /* r2 */
 static int s_btn[NBTN];
@@ -641,7 +641,7 @@ static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off",
     *const o_volume[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
     *const o_btn[] = { "bottom", "right", "left", "top", "l1", "r1", "l2", "r2", "l3", "r3" };
 static int g_btn_pad[10];  /* the gamepad button behind each o_btn: the face buttons are where --controls has Cross, Circle, Square, Triangle */
-enum { S_FPS, S_FILTER, S_ASPECT, S_VOLUME, S_DODGE, S_HD, S_SHADOWS, S_BLUR, S_GLOW, S_SMOKE, S_RES, S_BUTTONS };
+enum { S_FPS, S_FILTER, S_ASPECT, S_VOLUME, S_DODGE, S_HD, S_SHADOWS, S_BLUR, S_GLOW, S_SMOKE, S_RES, S_MIST, S_RAIN, S_BUTTONS };
 static const struct { const char *name, *label, *about; int *value; const char *const *opt; int nopt; } k_settings[] = {
     [S_FPS] = { "show_fps", "Show FPS and game speed", "Frame rate and game speed at the top right of the screen: on or off", &s_fps, o_onoff, 2 },
     [S_FILTER] = { "picture", "Picture", "sharp, or smooth: softer pixel edges", &s_smooth, o_picture, 2 },
@@ -654,52 +654,79 @@ static const struct { const char *name, *label, *about; int *value; const char *
     [S_GLOW] = { "glow", "Atmospheric glow", "The golden glow around bright places. Subtle looks nearly like full and is faster. Off is fastest and darker", &s_glow, o_glow, 3 },
     [S_SMOKE] = { "smoke", "Smoke and dust", "thin: less of the thick smoke and dust, where they slow the game down. full: all of it", &s_smoke, o_smoke, 2 },
     [S_RES] = { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
+    [S_MIST] = { "sea_mist", "Sea mist and spray", "Ghost of Sparta, for tests (BIFROST_MIST_SWITCH=1): the mist and spray over the sea, on or off", &s_mist, o_onoff, 2 },
+    [S_RAIN] = { "rain", "Rain", "Ghost of Sparta: the rain over the ship. The Low effects leave it out, as it slows the game: on or off", &s_rain, o_onoff, 2 },
 #define BTN(i, n, l) { "button_" n, l, "The button for " l ": bottom, right, left, top, l1, r1, l2, r2, l3 or r3", &s_btn[i], o_btn, 10 }
     BTN(0, "cross", "Cross"), BTN(1, "circle", "Circle"), BTN(2, "square", "Square"), BTN(3, "triangle", "Triangle"), BTN(4, "l", "L"), BTN(5, "r", "R"), BTN(B_FAST, "fast_forward", "Fast forward"),
 };
 enum { NSET = sizeof(k_settings) / sizeof(k_settings[0]), NMAIN = S_BUTTONS };
 /* Keep the existing file keys even though the menu groups the four effects. */
+/* The rain of Ghost of Sparta's ship goes with the effects: Low leaves it out. The first NTEST are only offered with
+ * BIFROST_MIST_SWITCH=1 (its test-switches.txt), to judge the sea mist and the rain on a handheld. */
 static const struct {
     const char *label;
-    int shadows, blur, glow, smoke;
+    int shadows, blur, glow, smoke, mist, rain;
 } k_effects[] = {
-    { "Low",    0, 0, 0, 1 },
-    { "Medium", 0, 1, 1, 1 },
-    { "High",   1, 1, 2, 0 },
+    { "Low, no rain or mist", 0, 0, 0, 1, 0, 0 },
+    { "Low, no sea mist", 0, 0, 0, 1, 0, 1 },
+    { "Low, with rain", 0, 0, 0, 1, 1, 1 },
+    { "Low",    0, 0, 0, 1, 1, 0 },
+    { "Medium", 0, 1, 1, 1, 1, 1 },
+    { "High",   1, 1, 2, 0, 1, 1 },
 };
-enum { NEFFECTS = sizeof(k_effects) / sizeof(k_effects[0]) };
+enum { NEFFECTS = sizeof(k_effects) / sizeof(k_effects[0]), NTEST = 3 };
+static int mist_switch(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("BIFROST_MIST_SWITCH"); on = e && atoi(e) > 0; }
+    return on;
+}
 
 static int effects_preset(void) {
-    for (int i = 0; i < NEFFECTS; ++i) {
+    const int ms = mist_switch();
+    for (int i = ms ? 0 : NTEST; i < NEFFECTS; ++i) {
         if (s_shadows == k_effects[i].shadows && s_blur == k_effects[i].blur &&
-            s_glow == k_effects[i].glow && s_smoke == k_effects[i].smoke) return i;
+            s_glow == k_effects[i].glow && s_smoke == k_effects[i].smoke && s_rain == k_effects[i].rain && (!ms || s_mist == k_effects[i].mist)) return i;
     }
     return -1;
 }
 
 static unsigned change_effects_preset(int side) {
+    const int ms = mist_switch(), lo = ms ? 0 : NTEST;
     int preset = effects_preset();
-    if (preset < 0) preset = side < 0 ? 0 : 1;
-    else if (side < 0) { if (preset > 0) --preset; }
+    if (preset < 0) preset = side < 0 ? NTEST : NTEST + 1;
+    else if (side < 0) { if (preset > lo) --preset; }
     else if (side > 0) { if (preset < NEFFECTS - 1) ++preset; }
-    else preset = (preset + 1) % NEFFECTS;
+    else preset = preset + 1 < NEFFECTS ? preset + 1 : lo;
 
     s_shadows = k_effects[preset].shadows;
     s_blur = k_effects[preset].blur;
     s_glow = k_effects[preset].glow;
     s_smoke = k_effects[preset].smoke;
-    return (1u << S_SHADOWS) | (1u << S_BLUR) | (1u << S_GLOW) | (1u << S_SMOKE);
+    s_rain = k_effects[preset].rain;
+    if (ms) s_mist = k_effects[preset].mist;
+    return (1u << S_SHADOWS) | (1u << S_BLUR) | (1u << S_GLOW) | (1u << S_SMOKE) | (1u << S_RAIN) | (ms ? 1u << S_MIST : 0);
 }
 static int g_btn_set;  /* the buttons come from the settings */
 static void apply_settings(void) {
-    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_glow_light, bifrost_smoke, bifrost_hd_on;
+    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_glow_light, bifrost_smoke, bifrost_hd_on, bifrost_mist_off, bifrost_rain_off;
     void bifrost_set_volume(int percent);
     bifrost_osd_on = s_fps;
     bifrost_shadows = s_shadows;
     bifrost_smooth = s_smooth;
     bifrost_fx_off = !s_blur | !s_glow << 1;
+    {   /* with the glow off, the picture is brightened about as much as the glow would have (BIFROST_LIFT=gain,gamma or red,green,blue,gamma; the launcher gives Ghost of Sparta its greener one) */
+        extern volatile float bifrost_lift[4];
+        float v[4] = { 1.5f, 1.5f, 1.5f, 0.94f };  /* fitted to pictures of the same scenes with the full glow */
+        const char *e = getenv("BIFROST_LIFT");
+        if (e) { float a[4]; int n = sscanf(e, "%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3]);
+            if (n == 2) { v[0] = v[1] = v[2] = a[0]; v[3] = a[1]; }
+            else if (n == 4) for (int i = 0; i < 4; i++) v[i] = a[i]; }
+        for (int i = 0; i < 4; i++) bifrost_lift[i] = s_glow ? 1.0f : v[i];
+    }
     bifrost_glow_light = s_glow == 1;
     bifrost_smoke = s_smoke;
+    bifrost_mist_off = mist_switch() && !s_mist;
+    bifrost_rain_off = !s_rain;
     bifrost_hd_on = s_hd;
     bifrost_res_w = (const int[]){ 480, 640, 1024, 1280 }[s_res & 3];
     bifrost_full = s_full;
@@ -747,6 +774,8 @@ static void load_settings(void) {
         }
         fclose(f);
     }
+    /* no rain line (settings from before it, or none): the rain goes with the effects, out with Low */
+    if (s_rain < 0) s_rain = !(path && !s_shadows && !s_blur && !s_glow && s_smoke);
     if (osd && *osd) s_fps = atoi(osd) > 0;
     apply_settings();
 }

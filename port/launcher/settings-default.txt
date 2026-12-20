@@ -8,17 +8,20 @@ show_fps=off
 shadows=off
 
 # The soft blur the game lays over its picture: on or off
-blur=on
+blur=off
 
 # The soft golden glow around bright places: off, subtle or full. Subtle looks nearly the same as full
-# and is faster; off is fastest, and the picture is darker
-glow=subtle
+# and is faster; off is fastest, and brightens the picture a little instead
+glow=off
 
 # thin: less of the thick smoke and dust, where they slow the game down. full: all of it
 smoke=thin
 
+# Ghost of Sparta: the rain over the ship. Low leaves it out, as it slows the game: on or off
+rain=off
+
 # The texture pack in the textures folder, if there is one: on or off
-hd_textures=on
+hd_textures=off
 
 # 480x272: the PSP's own. 640x363: sharper, but slower
 # 1024x580 or 1280x725: smoother edges too, but much slower

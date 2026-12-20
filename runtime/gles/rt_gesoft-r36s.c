@@ -2365,15 +2365,22 @@ static uint32_t thin_puffs(const GpuDraw *d, uint32_t n) {
     for (uint32_t i = list[at].first; i < n / 6; i += list[at].one_in, o += 6) memmove(g_hidx + o, g_hidx + i * 6, 6 * sizeof(uint32_t));
     return o;
 }
+/* the sea mist and spray, and the rain, of Ghost of Sparta's ship, left out with the test switch of the settings (rt_host.c) */
+volatile int bifrost_mist_off, bifrost_rain_off;
 /* BIFROST_HIDE=all, or the hashes BIFROST_BLENDLOG shows: those see-through draws are left out (tests: what they cost) */
 static int see_hidden(void) {
     static const char *e;
     static int known;
     if (!known) { known = 1; e = getenv("BIFROST_HIDE"); }
+    if (!e && !bifrost_mist_off && !bifrost_rain_off) return 0;
+    if (e && !strcmp(e, "all")) return 1;
+    const uint32_t t = pack_hash(R.tptr[0], tex_bits[R.tfmt], R.tbufw[0], R.tw[0], R.th[0]);
+    if (bifrost_mist_off)
+        for (int i = 0; i < 5; i++) if (t == (const uint32_t[]){ 0x3a86a4bbu, 0x5cbb0058u, 0x6e0240b0u, 0xd83193afu, 0x99882f01u }[i]) return 1;
+    if (bifrost_rain_off && (t == 0xbb7101c1u || t == 0xcc6722eau)) return 1;
     if (!e) return 0;
-    if (!strcmp(e, "all")) return 1;
     char h[16];
-    snprintf(h, sizeof(h), "%08x", pack_hash(R.tptr[0], tex_bits[R.tfmt], R.tbufw[0], R.tw[0], R.th[0]));
+    snprintf(h, sizeof(h), "%08x", t);
     return strstr(e, h) != NULL;
 }
 /* BIFROST_BLENDLOG=FROM,TO: the see-through draws of those pictures: texture, vertices, screens covered */

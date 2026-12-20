@@ -56,10 +56,11 @@ Press **FN**, or **L2 + R2** together, in the game to open the settings menu. It
 |---|---|---|---|
 | `show_fps` | `on`, `off` | `off` | Shows the frame rate and game speed at the top right of the screen |
 | `shadows` | `on`, `off` | `off` | Draws the characters' shadows on the ground |
-| `blur` | `on`, `off` | `on` | The soft blur the game lays over its picture |
-| `glow` | `off`, `subtle`, `full` | `subtle` | The soft golden glow the game lays over bright places. Subtle makes nearly the same glow in two steps instead of seven and is faster; off is fastest, and the picture is darker |
-| `hd_textures` | `on`, `off` | `on` | Shows the texture pack in the textures folder, if there is one |
+| `blur` | `on`, `off` | `off` | The soft blur the game lays over its picture |
+| `glow` | `off`, `subtle`, `full` | `off` | The soft golden glow the game lays over bright places. Subtle makes nearly the same glow in two steps instead of seven and is faster; off is fastest, and the picture is brightened a little instead |
+| `hd_textures` | `on`, `off` | `off` | Shows the texture pack in the textures folder, if there is one |
 | `smoke` | `full`, `thin` | `thin` | Thin draws less of the thick smoke and dust in some scenes, where they slow the game down |
+| `rain` | `on`, `off` | `off` | Ghost of Sparta only: the rain over the ship. Off is a little faster, with fewer stutters in the storm |
 | `resolution` | `480x272`, `640x363`, `1024x580`, `1280x725` | `480x272` | 640x363 draws the game sharper, but slower. 1024x580 and 1280x725 are for handhelds with a larger screen and a faster graphics chip. On the R36S they are too slow to play |
 | `picture` | `sharp`, `smooth` | `sharp` | Smooth softens the pixel edges |
 | `screen` | `original`, `full` | `original` | Original keeps the PSP's shape, with black bars. Full fills the screen and stretches the picture a little |
@@ -73,7 +74,8 @@ The game can use an HD texture pack made for PPSSPP. Packs are not included: you
 
 1. Close the game.
 2. Copy the pack into `ports/aethercoo/textures`, so that `textures.ini` and the folders next to it are in that folder. Copying the pack's whole `UCUS98653` folder there works too.
-3. Start the game. A converting screen shows first, then the game starts with the new textures.
+3. Start the game. A converting screen shows first, then the game starts.
+4. Turn on **HD textures** on the Performance page of the settings menu. It is off by default.
 
 The pack is converted once. When you change the pack, the next launch converts only the pictures that changed. You can stop it with Select + Start, and it continues the next time.
 

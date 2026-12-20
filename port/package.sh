@@ -37,7 +37,6 @@ cp "/work/upstream/re/out/recomp/${game_id}_EBOOT.BIN.recomp.json" "$A/setup/$ga
 if [ "$port_id" = aethergos ]; then
     # UCUS98737 guest functions sampled on the Atlantis deck and during the opening fight.
     cp /work/repo/port/setup/hot-functions-gos.txt "$A/setup/hot-functions.txt"
-    sed -i -e 's/^glow=.*/glow=full/' -e 's/^smoke=.*/smoke=full/' -e 's/^shadows=.*/shadows=on/' "$A/setup/settings-default.txt"
 else
     cp /work/repo/port/setup/hot-functions.txt "$A/setup/"
 fi

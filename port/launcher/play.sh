@@ -10,11 +10,14 @@ mkdir -p save gamedata build textures
 # the player's settings: made from the defaults when missing, so an update leaves them alone
 [ -f settings.txt ] || cp setup/settings-default.txt settings.txt
 export LD_LIBRARY_PATH="$port/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" MESA_SHADER_CACHE_DISABLE=true
+# with the glow off the picture is brightened; Ghost of Sparta gets a slightly greener lift, to match the colour its full glow gives
+[ "$game_id" = UCUS98737 ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"
 if [ -f test-switches.txt ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "${line%$'\r'}" in
       BIFROST_AFFINITY=0) export BIFROST_AFFINITY=0 ;;
       BIFROST_AFFINITY=1) export BIFROST_AFFINITY=1 ;;
+      BIFROST_MIST_SWITCH=1) export BIFROST_MIST_SWITCH=1 ;;
     esac
   done < test-switches.txt
 fi
