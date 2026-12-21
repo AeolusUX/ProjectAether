@@ -17,11 +17,11 @@ Get the zips from the [Releases](https://github.com/AeolusUX/ProjectAether/relea
 - `aethercoo.zip`: *Chains of Olympus*
 - `aethergos.zip`: *Ghost of Sparta*
 
-Your handheld needs a 64-bit firmware. The ports are tested on dArkOS.
+Your handheld needs a 64-bit firmware. The ports are tested on dArkOS. KNULLI support is new and not yet tested on a handheld: see [docs/knulli.md](docs/knulli.md).
 
 ## Installing
 
-1. Unzip the game's zip into the handheld's `ports` folder.
+1. Unzip the game's zip into the handheld's `ports` folder. On KNULLI it is `roms/ports`, and PortMaster has to be installed first.
 2. Put your own US ISO in the game's `gamedata` folder:
    - *Chains of Olympus* (`UCUS98653`): `ports/aethercoo/gamedata`
    - *Ghost of Sparta* (`UCUS98737`): `ports/aethergos/gamedata`
@@ -73,6 +73,7 @@ What a pack needs, and how to convert it on a PC, is in [docs/hd-textures.md](do
 - [Settings file](docs/settings.md): every setting and its values
 - [HD texture packs](docs/hd-textures.md): what a pack needs, and converting it on a PC
 - [Building and development](docs/building.md): building the packages, test switches and the repository layout
+- [KNULLI](docs/knulli.md): which handhelds, how it starts there, and what to check on a first try
 
 ## Problems
 

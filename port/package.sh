@@ -73,13 +73,19 @@ cp $O/{crt1,crti,crtn}.o $O/libc_nonshared.a $G/{crtbegin.o,crtend.o,libgcc.a} $
 cp -L $O/{libc.so.6,libm.so.6,libpthread.so.0,libdl.so.2} $A/runtime/
 cp -L $L/{libgcc_s.so.1,libstdc++.so.6,libGLESv2.so.2} $A/runtime/
 cp /work/in/usr/lib/aarch64-linux-gnu/libSDL3.so.0.4.16 $A/lib/libSDL3.so.0
+# KNULLI on the H700 and A133 have a framebuffer and no KMS/DRM display: a second SDL 3.4.16 with a framebuffer
+# video driver (docker/sdl3-fbdev/build.sh), which play.sh puts first on those handhelds
+F=/work/in/sdl3-fbdev
+[ -f $F/libSDL3.so.0 ] || { echo "Run docker/sdl3-fbdev/build.sh first: $F/libSDL3.so.0 is missing." >&2; exit 1; }
+mkdir -p $A/lib/fbdev
+cp $F/libSDL3.so.0 $A/lib/fbdev/
 # a .a with the same members as a replaced object is searched last, as in build.sh
 libs=$(while IFS= read -r i; do case "$i" in lib/lib*.a) echo "${i#lib/}";; esac; done <$R/ge-rebuild.CeQYHJ/bundle/link-inputs.txt | tr '\n' ' ')
 objs=$(cd $A/runtime && ls rt_*.o gl_proxy.o bifrost_*.o | tr '\n' ' ')
 echo "-dynamic-linker /lib/ld-linux-aarch64.so.1 --hash-style=gnu --eh-frame-hdr --allow-shlib-undefined -z noexecstack --strip-debug crt1.o crti.o crtbegin.o @GAME@ $objs $libs ../lib/libSDL3.so.0 libGLESv2.so.2 libstdc++.so.6 libm.so.6 libgcc.a libgcc_s.so.1 libpthread.so.0 libdl.so.2 libc.so.6 libc_nonshared.a libgcc.a crtend.o crtn.o" >$A/runtime/link.rsp
 aarch64-linux-gnu-gcc-14 -O2 $OLD_GLIBC -I $R/ge-rebuild.CeQYHJ/include /work/repo/port/ui/setup-ui.c -o $A/setup-ui $A/lib/libSDL3.so.0 -lm -Wl,--allow-shlib-undefined
 aarch64-linux-gnu-gcc-14 -O3 -std=gnu11 -w -mcpu=cortex-a35 -pthread $OLD_GLIBC /work/repo/tools/hdpack/hdpack.c -o $A/hdpack -lm
-for f in $A/setup-ui $A/hdpack; do  # fail here rather than on an older handheld
+for f in $A/setup-ui $A/hdpack $A/lib/fbdev/libSDL3.so.0; do  # fail here rather than on an older handheld
     if objdump -T "$f" | grep -qE 'GLIBC_2\.(29|[3-9][0-9])'; then echo "$f needs glibc newer than 2.28" >&2; exit 1; fi
 done
 cp /work/upstream/LICENSE $A/licenses/gow-psp-recomp-GPL-3.0.txt
@@ -88,6 +94,7 @@ cp $O/libc6-copyright.txt $A/licenses/glibc-2.28.txt
 for p in gcc-14 binutils tcc libc6 libgmp10 libmpfr6 libmpc3 libisl23 libzstd1 zlib1g; do [ -f /usr/share/doc/$p/copyright ] && cp -L /usr/share/doc/$p/copyright $A/licenses/$p.txt; done
 # one LICENSE.<component>.txt per bundled library PortMaster checks for by name
 cp /work/in/usr/share/doc/libsdl3-0/copyright $A/licenses/LICENSE.sdl3.txt
+cp $F/LICENSE.sdl3.txt $A/licenses/sdl3-fbdev-zlib.txt  # lib/fbdev: SDL with docker/sdl3-fbdev/sdl3-mali-fbdev.patch
 cp -L /usr/share/doc/libc6/copyright $A/licenses/LICENSE.ld-linux-aarch64.txt
 cp -L /usr/share/doc/libbinutils/copyright $A/licenses/LICENSE.bfd.txt
 cp -L /usr/share/doc/libsframe1/copyright $A/licenses/LICENSE.sframe.txt

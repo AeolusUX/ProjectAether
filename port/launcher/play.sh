@@ -10,6 +10,27 @@ mkdir -p save gamedata build textures
 # the player's settings: made from the defaults when missing, so an update leaves them alone
 [ -f settings.txt ] || cp setup/settings-default.txt settings.txt
 export LD_LIBRARY_PATH="$port/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" MESA_SHADER_CACHE_DISABLE=true
+# a framebuffer and no KMS/DRM display (KNULLI on the H700 and A133): the SDL in lib/fbdev draws through the
+# GPU driver's own fbdev EGL. AETHER_FBDEV=1 or 0 decides it instead.
+display=kms
+fbdev=${AETHER_FBDEV:-}
+if [ -z "$fbdev" ]; then
+  fbdev=0
+  if [ -e /dev/fb0 ]; then
+    fbdev=1
+    for s in /sys/class/drm/card*-*/status; do
+      [ -f "$s" ] && [ "$(cat "$s" 2>/dev/null)" != disconnected ] && fbdev=0
+    done
+  fi
+fi
+if [ "$fbdev" = 1 ] && [ -f lib/fbdev/libSDL3.so.0 ]; then
+  display=fbdev
+  export LD_LIBRARY_PATH="$port/lib/fbdev:$LD_LIBRARY_PATH" SDL_VIDEO_DRIVER=mali
+  unset SDL_VIDEODRIVER
+fi
+# controls.txt next to play.sh, if the player made one, replaces the package's buttons (setup/controls.txt)
+controls=setup/controls.txt
+[ -f controls.txt ] && controls=controls.txt
 # with the glow off the picture is brightened; Ghost of Sparta gets a slightly greener lift, to match the colour its full glow gives
 [ "$game_id" = UCUS98737 ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"
 if [ -f test-switches.txt ]; then
@@ -52,6 +73,7 @@ for d in textures "textures/$game_id"; do
 done
 [ -f play.log ] && mv -f play.log play.log.old
 : >play.log
+echo "launcher: display $display, controls $controls${CFW_NAME:+, firmware $CFW_NAME}${DEVICE_NAME:+, device $DEVICE_NAME}" >>play.log
 gpu=/sys/class/devfreq/ff400000.gpu
 gpu_original_min=
 game_pid=
@@ -103,7 +125,7 @@ fi
 [ -z "$stop_status" ] || exit "$stop_status"
 BIFROST_GE_THREAD=1 BIFROST_GL_THREAD=1 BIFROST_MULTITEX=1 BIFROST_PRESENT_THREAD=1 BIFROST_FLIP_VBLANKS=auto \
 BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 BIFROST_HD=$hd "./build/$port_id" --disc "$iso" --image build/image.bin --ms0 save \
-  --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls setup/controls.txt $BIFROST_TEST_ARGS 9>&- >>play.log 2>&1 &
+  --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls "$controls" $BIFROST_TEST_ARGS 9>&- >>play.log 2>&1 &
 game_pid=$!
 if [ -n "$stop_status" ]; then stop_game "$stop_status"; fi
 wait "$game_pid"

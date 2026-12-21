@@ -29,6 +29,7 @@ chmod +x play.sh setup-ui hdpack setup/*.sh tools/bin/* tools/lib/ld-linux-aarch
 
 $GPTOKEYB2 "aethergos" &
 pm_platform_helper "$GAMEDIR/build/aethergos"
-./play.sh
+# play.sh notes the firmware and device in play.log
+CFW_NAME="${CFW_NAME:-}" DEVICE_NAME="${DEVICE_NAME:-}" ./play.sh
 
 pm_finish

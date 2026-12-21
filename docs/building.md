@@ -4,13 +4,20 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 
 0. Fetch the C library files the port links against, once: `docker run --rm --platform linux/arm64 -v <repo>:/work/repo -v <inputs>/glibc-2.28:/out debian:buster-slim bash /work/repo/docker/glibc-2.28/get.sh`. They are glibc 2.28 from Debian 10, the same floor as the Dragon's Crown port, so the game also starts on firmwares older than the build container. `package.sh` reads them from `/work/in/glibc-2.28`.
 1. Build the runtime as described in [docker/arm64-build](../docker/arm64-build/README.md). That build also makes a development binary, which needs the game code generated from your own copy of the game.
-2. Run `port/package.sh` in an ARM64 `debian:trixie-slim` container to make the port folder. The folders it expects are listed at the top of the script. It also needs an ARM64 build of upstream's `gow_disc` in `/work/tools-in`.
+2. Build the second SDL, for KNULLI's framebuffer handhelds, once: `docker run --rm --platform linux/arm64 -v <repo>:/work/repo -v <inputs>:/work/in debian:trixie-slim bash /work/repo/docker/sdl3-fbdev/build.sh`. It is SDL 3.4.16 with the video driver in `docker/sdl3-fbdev/sdl3-mali-fbdev.patch`, linked for glibc 2.28, and it lands in `/work/in/sdl3-fbdev`, where `package.sh` takes it from. See [knulli.md](knulli.md).
+3. Run `port/package.sh` in an ARM64 `debian:trixie-slim` container to make the port folder. The folders it expects are listed at the top of the script. It also needs an ARM64 build of upstream's `gow_disc` in `/work/tools-in`.
    Pass `coo` for Chains of Olympus (the default) or `gos` for Ghost of Sparta.
    The port folder follows PortMaster's layout: it holds `port.json`, `gameinfo.xml`, `README.md`, `cover.jpg` and `screenshot.jpg`. For a cover with the box art, put a 640x480 `/work/in/cover-coo.jpg` (or `-gos`) there; without one it is the Aether logo. For the screenshot, put a 640x480 capture from the handheld at `/work/in/screenshot-coo.jpg` (or `-gos`); without one the cover is used. Keep captures out of this repository.
    Use a fresh destination for the selected game. The output directory can contain the other game.
    The Ghost of Sparta build needs upstream's US disc function map and the Vortex fix in `runtime/rt_gamefix.c` from the same checkout.
 
 `port/ui/make-logo.ps1` draws the first-launch logo with a game's name under it.
+
+## Display and controls on other firmwares
+
+`play.sh` uses `lib/fbdev/libSDL3.so.0` when there is a `/dev/fb0` and no connected KMS/DRM display, as on KNULLI's H700 and A133 builds, and writes which one it chose to the first line of `play.log`. `AETHER_FBDEV=1` or `0` decides it instead.
+
+A `controls.txt` next to `play.sh` replaces the package's `setup/controls.txt`, and an update of the port leaves it alone. It is for handhelds whose button mapping comes out swapped.
 
 ## Test switches
 
@@ -26,6 +33,7 @@ In *Ghost of Sparta*, a line `BIFROST_MIST_SWITCH=1` in that file adds test choi
 | `runtime/gles/` | The OpenGL ES renderer and the modified runtime |
 | `tools/hdpack/` | The texture pack converter, for the handheld and for a PC |
 | `docker/arm64-build/` | The ARM64 build for a PC |
+| `docker/sdl3-fbdev/` | The SDL for framebuffer handhelds (KNULLI on the H700 and A133): its video driver patch and build |
 | `scripts/stage5/` | The development launcher, and the replay, speed and comparison tools |
 | `scripts/stage4/` | Checks for the runtime on its own |
 | `scripts/stage3/` | Disc image preparation |
