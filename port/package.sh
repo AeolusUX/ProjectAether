@@ -27,7 +27,7 @@ mkdir -p $A/{gamedata,textures,lib,runtime,tools/bin,tools/lib,setup/recomp,setu
 cp "/work/repo/port/launcher/$launcher" /work/pkg/
 cp /work/repo/port/launcher/play.sh /work/repo/port/ui/RussoOne-Regular.ttf $A/
 if [ "$port_id" = aethercoo ]; then cp /work/repo/port/ui/logo.png "$A/"; fi
-cp /work/repo/port/launcher/{settings-default,controls}.txt $A/setup/
+cp /work/repo/port/launcher/{settings-default,controls,controls-knulli}.txt $A/setup/
 cp /work/repo/runtime/gles/roboto-LICENSE.txt $A/licenses/Roboto-Apache-2.0.txt
 cp /work/repo/port/setup/{setup.sh,translate.py,game.sh} $A/setup/
 cp /work/repo/port/setup/include/*.h $A/setup/include/

@@ -17,7 +17,7 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 
 `play.sh` uses `lib/fbdev/libSDL3.so.0` when there is a `/dev/fb0` and no connected KMS/DRM display, as on KNULLI's H700 and A133 builds and on muOS, and writes which one it chose to the first line of `play.log`. `AETHER_FBDEV=1` or `0` decides it instead.
 
-A `controls.txt` next to `play.sh` replaces the package's `setup/controls.txt`, and an update of the port leaves it alone. It is for handhelds whose button mapping comes out swapped.
+A `controls.txt` next to `play.sh` replaces the package's `setup/controls.txt` (`setup/controls-knulli.txt` on KNULLI), and an update of the port leaves it alone. It is for handhelds whose button mapping comes out swapped.
 
 ## Test switches
 

@@ -1,0 +1,9 @@
+# The buttons of the game on KNULLI, in the PlayStation layout (the game's --controls file).
+# KNULLI names the face buttons by where they are on an Xbox gamepad: a is the bottom one, b the right one,
+# x the left one, y the top one. That is the other way round from PortMaster's names in controls.txt.
+cross = Z, pad:a
+circle = X, pad:b
+square = A, pad:x
+triangle = S, pad:y
+l = Q, pad:leftshoulder
+r = W, pad:rightshoulder

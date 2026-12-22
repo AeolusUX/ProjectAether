@@ -30,6 +30,8 @@ if [ "$fbdev" = 1 ] && [ -f lib/fbdev/libSDL3.so.0 ]; then
 fi
 # controls.txt next to play.sh, if the player made one, replaces the package's buttons (setup/controls.txt)
 controls=setup/controls.txt
+# KNULLI names the face buttons the other way round, unless its Xbox layout for ports is on
+[ "$CFW_NAME" = knulli ] && [ ! -e /var/run/ports_xbox_layout.flag ] && [ -f setup/controls-knulli.txt ] && controls=setup/controls-knulli.txt
 [ -f controls.txt ] && controls=controls.txt
 # with the glow off the picture is brightened; Ghost of Sparta gets a slightly greener lift, to match the colour its full glow gives
 [ "$game_id" = UCUS98737 ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"

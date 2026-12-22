@@ -17,7 +17,7 @@ Get the zips from the [Releases](https://github.com/AeolusUX/ProjectAether/relea
 - `aethercoo.zip`: *Chains of Olympus*
 - `aethergos.zip`: *Ghost of Sparta*
 
-Your handheld needs a 64-bit firmware. The ports are tested on dArkOS. KNULLI and muOS support are new and not yet tested on a handheld: see [docs/knulli.md](docs/knulli.md) and [docs/muos.md](docs/muos.md).
+Your handheld needs a 64-bit firmware. The ports are tested on dArkOS. KNULLI and muOS support are new, tested so far on one handheld each (RG CubeXX and TrimUI Brick Pro): see [docs/knulli.md](docs/knulli.md) and [docs/muos.md](docs/muos.md).
 
 ## Installing
 

@@ -6,6 +6,9 @@ H700 (Mali-G31) and A133 (PowerVR GE8300). It is SDL 3.4.16, the release of the 
 driver that KNULLI patches into its SDL2. It opens one fullscreen window the size of `/dev/fb0` and hands
 EGL the Mali blob's `fbdev_window`, or NULL for PowerVR. There is no rotation.
 
+The patch also numbers a gamepad's buttons in the order of their key codes, as the SDL2 of KNULLI and muOS does.
+Their controller mappings count on that order; with SDL's own, every button is shifted by a few.
+
 ```sh
 docker run --rm --platform linux/arm64 -v <repo>:/work/repo -v <inputs>:/work/in debian:trixie-slim \
     bash /work/repo/docker/sdl3-fbdev/build.sh

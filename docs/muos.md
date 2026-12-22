@@ -1,7 +1,7 @@
 # muOS
 
-muOS support is new and has not been tried on a handheld yet, so treat the first runs as tests and keep
-`play.log` from each.
+muOS support is new. *Chains of Olympus* was tested on a TrimUI Brick Pro with muOS 2606.0 (setup, picture, sound,
+buttons, first fight). On other handhelds, treat the first runs as tests and keep `play.log` from each.
 
 ## Which handhelds
 
@@ -13,7 +13,7 @@ for how that works.
 |---|---|---|
 | Allwinner H700, Mali-G31 | RG35XX Plus, 2024, H, SP and Pro, RG40XX H and V, RG34XX and RG34XX SP, RG CubeXX | Untested |
 | Allwinner H700 | RG28XX | Not supported: the panel is mounted portrait, so the picture would be on its side |
-| Allwinner A133P, PowerVR GE8300 | TrimUI Brick, TrimUI Smart Pro | Untested |
+| Allwinner A133P, PowerVR GE8300 | TrimUI Brick, Brick Pro and Smart Pro | Works on the Brick Pro; the others are untested |
 
 The muOS changes in the Dragon's Crown and Odin Sphere ports (the `mugl` forwarder and `PORT_32BIT` for
 sound) are for 32-bit games. Project Aether is 64-bit and uses muOS's own 64-bit GPU driver and sound, so

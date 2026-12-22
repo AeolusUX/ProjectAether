@@ -338,7 +338,7 @@ index 0000000..0caea6e
 +
 +    // PowerVR (TrimUI's A133) wants a NULL native window; SDL_MALI_NULL_WINDOW=0 or 1 overrides it
 +    hint = SDL_getenv("SDL_MALI_NULL_WINDOW");
-+    videodata->null_window = hint ? SDL_atoi(hint) != 0 : access("/dev/pvrsrvkm", F_OK) == 0;
++    videodata->null_window = hint ? SDL_atoi(hint) != 0 : access("/dev/pvrsrvkm", F_OK) == 0 || access("/sys/module/pvrsrvkm", F_OK) == 0;
 +
 +    w = (int)vinfo.xres;
 +    h = (int)vinfo.yres;
@@ -526,3 +526,25 @@ index 0000000..d0bcfb1
 +void MALI_PumpEvents(SDL_VideoDevice *_this);
 +
 +#endif // SDL_malivideo_h_
+--- a/src/joystick/linux/SDL_sysjoystick.c
++++ b/src/joystick/linux/SDL_sysjoystick.c
+@@ -1241,7 +1241,9 @@
+         (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relbit)), relbit) >= 0)) {
+ 
+         // Get the number of buttons, axes, and other thingamajigs
+-        for (i = BTN_JOYSTICK; i < KEY_MAX; ++i) {
++        // KNULLI and muOS number the buttons in the order of the key codes: the volume keys come before BTN_SOUTH.
++        // Their controller mappings count on that order, so this SDL uses it too.
++        for (i = 0; i < BTN_JOYSTICK; ++i) {
+             if (test_bit(i, keybit)) {
+ #ifdef DEBUG_INPUT_EVENTS
+                 SDL_Log("Joystick has button: 0x%x", i);
+@@ -1251,7 +1253,7 @@
+                 ++joystick->nbuttons;
+             }
+         }
+-        for (i = 0; i < BTN_JOYSTICK; ++i) {
++        for (i = BTN_JOYSTICK; i < KEY_MAX; ++i) {
+             if (test_bit(i, keybit)) {
+ #ifdef DEBUG_INPUT_EVENTS
+                 SDL_Log("Joystick has button: 0x%x", i);
