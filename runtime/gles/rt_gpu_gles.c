@@ -296,6 +296,7 @@ static int g_hw_ring;
 #define PAR_TEXELS_TEX (PAR_W * PAR_H)
 #define PAR_TEXELS_BUF 64000  /* under the smallest GL_MAX_TEXTURE_BUFFER_SIZE GLES allows */
 static int g_par_buf_mode;      /* parameters in a texture buffer, refilled with glBufferData */
+static int g_par_ssbo;          /* ... read through a storage block instead of a buffer texture (par_ssbo) */
 static uint32_t g_par_texels = PAR_TEXELS_TEX;
 static int64_t g_par_last = -1;  /* first texel of the batch's last block, for reuse */
 static uint32_t g_par_last_n;
@@ -417,6 +418,13 @@ static const char k_hw_head_buf[] =
     "precision highp float; precision highp int;\n"
     "uniform highp samplerBuffer u_par;\n"
     "vec4 Pk(int k) { return texelFetch(u_par, k); }\n";
+/* PowerVR (GE8300, driver 1.19): a draw that rebinds its textures while the vertex shader reads a buffer texture makes the
+ * driver start the GPU for every draw (about 0.3 ms each). It does not with a storage block. */
+static const char k_hw_head_ssbo[] =
+    "#version 320 es\n"
+    "precision highp float; precision highp int;\n"
+    "layout(std430, binding=0) readonly buffer Par { vec4 u_pv[]; };\n"
+    "vec4 Pk(int k) { return u_pv[k]; }\n";
 static const char k_hw_head_tex[] =
     "#version 300 es\n"
     "precision highp float; precision highp int;\n"
@@ -843,6 +851,13 @@ static void ar_init(void) {
     printf("[gpu] batches go into mapped buffers (%zu MB)\n", (AR_SEGS * AR_SEG + psize) >> 20);
 }
 
+/* BIFROST_PAR_SSBO=1 or 0 overrides the choice by driver */
+static int par_ssbo(void) {
+    const char *e = getenv("BIFROST_PAR_SSBO"), *r = (const char *)glGetString(GL_RENDERER);
+    GLint n = 0;
+    glGetIntegerv(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS, &n);
+    return n > 0 && (e ? atoi(e) > 0 : r && strstr(r, "PowerVR"));
+}
 int rt_gpu_init(void *window, const char *driver) {
     (void)driver;
     if (!window) { fprintf(stderr, "[gpu] the GLES renderer needs a window\n"); return 0; }
@@ -877,14 +892,15 @@ int rt_gpu_init(void *window, const char *driver) {
     g_locs = (Locs){ u_scr, u_mode, u_env, u_fogcol, u_fixa, u_zr, u_uvx };
     {
         static char src[16384];
-        snprintf(src, sizeof(src), "%s%s", k_hw_head_buf, k_vs_hw);
+        g_par_ssbo = par_ssbo();
+        snprintf(src, sizeof(src), "%s%s", g_par_ssbo ? k_hw_head_ssbo : k_hw_head_buf, k_vs_hw);
         static char fs32[8192];
         /* GLSL ES needs one version in a program: the fragment shader as 3.20 too */
         { const char *e = getenv("BIFROST_MULTITEX"); g_mt = e && atoi(e) > 0; }
         snprintf(fs32, sizeof(fs32), "#version 320 es\n%s%s", g_mt ? "#define HWMT 8\n" : "", k_fs + strlen("#version 300 es\n"));
         g_prog_hw = getenv("BIFROST_PAR_TEX") ? 0 : link_program(src, fs32);
         g_par_buf_mode = g_prog_hw != 0;
-        if (!g_prog_hw) g_mt = 0;
+        if (!g_prog_hw) g_mt = g_par_ssbo = 0;
         g_hw_vs = src;
         if (!g_prog_hw) {
             snprintf(src, sizeof(src), "%s%s", k_hw_head_tex, k_vs_hw);
@@ -930,7 +946,7 @@ int rt_gpu_init(void *window, const char *driver) {
             hw_layout();
         }
         glBindVertexArray(0);
-        printf("[gpu] hardware transform and lighting on (parameters in a %s)\n", g_par_buf_mode ? "texture buffer" : "2D texture");
+        printf("[gpu] hardware transform and lighting on (parameters in a %s)\n", g_par_ssbo ? "storage block" : g_par_buf_mode ? "texture buffer" : "2D texture");
     } else {
         fprintf(stderr, "[gpu] the hardware transform program did not build: 3D draws are transformed on the CPU\n");
     }
@@ -2062,7 +2078,12 @@ static void flush_impl(void) {
             uint32_t w = (uint32_t)(g_ar_seg * AR_WINS + g_arp_win);
             memcpy(g_arp + ((size_t)w * AR_WIN + (uint32_t)g_par_base) * 16, g_par, (size_t)texels * 16);
             g_arp_pos = (uint32_t)g_par_base + texels;
-            glBindTexture(GL_TEXTURE_BUFFER, g_arp_tex[w]);
+            if (g_par_ssbo) glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, g_arp_bo, (GLintptr)((size_t)w * AR_WIN * 16), (GLsizeiptr)AR_WIN * 16);
+            else glBindTexture(GL_TEXTURE_BUFFER, g_arp_tex[w]);
+        } else if (g_par_ssbo) {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_par_bo[g_par_ring]);
+            buf_fill(GL_SHADER_STORAGE_BUFFER, g_par_bo[g_par_ring], (size_t)texels * 16, g_par);
+            glBindBufferRange(GL_SHADER_STORAGE_BUFFER, 0, g_par_bo[g_par_ring], 0, (GLsizeiptr)texels * 16);
         } else if (g_par_buf_mode) {
             glBindBuffer(GL_TEXTURE_BUFFER, g_par_bo[g_par_ring]);
             buf_fill(GL_TEXTURE_BUFFER, g_par_bo[g_par_ring], (size_t)texels * 16, g_par);

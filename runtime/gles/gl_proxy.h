@@ -7,6 +7,8 @@ void px_glAttachShader(GLuint program, GLuint shader);
 #define glAttachShader px_glAttachShader
 void px_glBindBuffer(GLenum target, GLuint buffer);
 #define glBindBuffer px_glBindBuffer
+void px_glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size);
+#define glBindBufferRange px_glBindBufferRange
 void px_glBindFramebuffer(GLenum target, GLuint framebuffer);
 #define glBindFramebuffer px_glBindFramebuffer
 void px_glBindRenderbuffer(GLenum target, GLuint renderbuffer);

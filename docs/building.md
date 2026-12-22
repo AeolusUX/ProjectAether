@@ -19,6 +19,8 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 
 A `controls.txt` next to `play.sh` replaces the package's `setup/controls.txt` (`setup/controls-knulli.txt` on KNULLI), and an update of the port leaves it alone. It is for handhelds whose button mapping comes out swapped.
 
+On PowerVR the renderer passes each draw's parameters in a storage block instead of a buffer texture, because the driver otherwise starts the GPU once per batch. `BIFROST_PAR_SSBO=0` or `1` decides it instead.
+
 ## Test switches
 
 To try GL-thread affinity, put a line containing `BIFROST_AFFINITY=1` in `test-switches.txt` next to `play.sh`. It is off by default.

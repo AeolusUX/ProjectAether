@@ -5,6 +5,7 @@
 V void glActiveTexture(GLenum texture)
 V void glAttachShader(GLuint program, GLuint shader)
 V void glBindBuffer(GLenum target, GLuint buffer)
+V void glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size)
 V void glBindFramebuffer(GLenum target, GLuint framebuffer)
 V void glBindRenderbuffer(GLenum target, GLuint renderbuffer)
 V void glBindSampler(GLuint unit, GLuint sampler)

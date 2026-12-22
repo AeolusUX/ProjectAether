@@ -23,6 +23,14 @@ void px_glBindBuffer(GLenum target, GLuint buffer) {
     struct pxa_glBindBuffer *pq_ = px_alloc(sizeof(*pq_), dlen, pxr_glBindBuffer); pq_->target = target; pq_->buffer = buffer;
     px_commit();
 }
+struct pxa_glBindBufferRange { PxHdr h; GLenum target; GLuint index; GLuint buffer; GLintptr offset; GLsizeiptr size; };
+static void pxr_glBindBufferRange(void *p) { struct pxa_glBindBufferRange *pq_ = p; glBindBufferRange(pq_->target, pq_->index, pq_->buffer, pq_->offset, pq_->size); }
+void px_glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) {
+    if (!px_on || px_gl_thread()) { glBindBufferRange(target, index, buffer, offset, size); return; }
+    size_t dlen = 0;
+    struct pxa_glBindBufferRange *pq_ = px_alloc(sizeof(*pq_), dlen, pxr_glBindBufferRange); pq_->target = target; pq_->index = index; pq_->buffer = buffer; pq_->offset = offset; pq_->size = size;
+    px_commit();
+}
 struct pxa_glBindFramebuffer { PxHdr h; GLenum target; GLuint framebuffer; };
 static void pxr_glBindFramebuffer(void *p) { struct pxa_glBindFramebuffer *pq_ = p; glBindFramebuffer(pq_->target, pq_->framebuffer); }
 void px_glBindFramebuffer(GLenum target, GLuint framebuffer) {
