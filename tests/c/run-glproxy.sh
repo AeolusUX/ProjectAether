@@ -9,6 +9,13 @@ U=${UPSTREAM:-/upstream}
 [ -f /usr/include/GLES3/gl32.h ] && [ -f /usr/include/SDL3/SDL.h ] || { echo "skip glproxy: no GLES 3.2 or SDL3 headers"; exit 0; }
 o=$(mktemp -d); trap 'rm -rf "$o"' EXIT
 st=0
+# the wrappers are made from gl_proxy.spec: the files in the repository must be what the generator makes
+if command -v perl >/dev/null; then
+  perl "$repo/runtime/gles/gen_gl_proxy.pl" "$repo/runtime/gles/gl_proxy.spec" "$o/gl_proxy.h" "$o/gl_proxy_gen.inc"
+  if cmp -s "$o/gl_proxy.h" "$repo/runtime/gles/gl_proxy.h" && cmp -s "$o/gl_proxy_gen.inc" "$repo/runtime/gles/gl_proxy_gen.inc"; then
+    echo "ok   gl_proxy.h and gl_proxy_gen.inc are what gen_gl_proxy.pl makes from gl_proxy.spec"
+  else echo "FAIL gl_proxy.h or gl_proxy_gen.inc differ from what gen_gl_proxy.pl makes"; st=1; fi
+fi
 build() {  # NAME FLAGS...
   local n=$1; shift
   gcc -std=gnu11 -g -O1 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Wno-unused-variable "$@" -I "$repo/runtime/gles" -I "$U/runtime" \

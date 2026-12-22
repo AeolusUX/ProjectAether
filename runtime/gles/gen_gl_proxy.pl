@@ -39,6 +39,8 @@ while (my $l = <$in>) {
         my $set = join(', ', map { ".$_ = $_" } @names);
         push @c, "$ret px_$name($args) {\n    if (!px_on || px_gl_thread()) " . ($isvoid ? "{ $name($call); return; }" : "return $name($call);") . "\n"
                . "    struct pxs_$name pq_ = { $set };\n    px_sync(pxs_run_$name, &pq_);\n" . ($isvoid ? "" : "    return pq_.r;\n") . "}\n";
+    } elsif ($kind eq 'H') {
+        # written by hand in gl_proxy.c: only the renaming here
     } else { die "kind $kind" }
 }
 open my $oh, '>', $hdr or die; print $oh @h;

@@ -9,6 +9,8 @@ int px_start(SDL_Window *w, SDL_GLContext c, const PxWindow *pw);
 /* BIFROST_AFFINITY: a thread that should not run on the GL thread's core calls this when it starts */
 void px_off_gl_core(void);
 unsigned long long px_wait_count(void);
+void px_call(void (*fn)(void *), void *arg);  /* fn(arg) on the GL thread, the caller waiting */
+extern unsigned long long px_tex_names, px_tex_fills;  /* texture names handed out from the pool, and its fills */
 void px_report(void);
 GLenum px_glGetError(void);
 #define glGetError px_glGetError

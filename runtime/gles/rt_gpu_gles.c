@@ -1684,6 +1684,18 @@ static int batch_units(void) {
     if (all < 0) all = getenv("BIFROST_ALL_UNITS") != NULL;
     return all || g_nbt > 4 ? 8 : g_nbt > 2 ? 4 : g_nbt > 1 ? 2 : 1;
 }
+/* on the GL thread (px_call), after use_prog(prog): what a new program needs set, and its uniforms' places */
+struct prog_setup { GLuint prog; int hw; Locs L; };
+static void prog_setup_run(void *v) {
+    struct prog_setup *q = v;
+    glUniform1i(glGetUniformLocation(q->prog, "u_tex"), 0);
+    if (q->hw) glUniform1i(glGetUniformLocation(q->prog, "u_par"), 1);
+    if (q->hw) mt_units(q->prog);
+    q->L = (Locs){ glGetUniformLocation(q->prog, "u_scr"), glGetUniformLocation(q->prog, "u_mode"),
+                   glGetUniformLocation(q->prog, "u_env"), glGetUniformLocation(q->prog, "u_fogcol"),
+                   glGetUniformLocation(q->prog, "u_fixa"), glGetUniformLocation(q->prog, "u_zr"),
+                   glGetUniformLocation(q->prog, "u_uvx") };
+}
 static Prog *spec_program(const DrawState *s) {
     static int off = -1;
     if (off < 0) off = getenv("BIFROST_UBERSHADER") != NULL;
@@ -1727,13 +1739,10 @@ static Prog *spec_program(const DrawState *s) {
         p->prog = link_program_later(s->hw ? g_hw_vs : k_vs, fs, &p->state);
         if (!p->prog) return NULL;
         use_prog(p->prog);
-        glUniform1i(glGetUniformLocation(p->prog, "u_tex"), 0);
-        if (s->hw) glUniform1i(glGetUniformLocation(p->prog, "u_par"), 1);
-        if (s->hw) mt_units(p->prog);
-        p->L = (Locs){ glGetUniformLocation(p->prog, "u_scr"), glGetUniformLocation(p->prog, "u_mode"),
-                       glGetUniformLocation(p->prog, "u_env"), glGetUniformLocation(p->prog, "u_fogcol"),
-                       glGetUniformLocation(p->prog, "u_fixa"), glGetUniformLocation(p->prog, "u_zr"),
-                       glGetUniformLocation(p->prog, "u_uvx") };
+        /* its samplers and uniform locations in one wait for the GL thread, not one for each (up to 16) */
+        struct prog_setup q = { .prog = p->prog, .hw = s->hw };
+        px_call(prog_setup_run, &q);
+        p->L = q.L;
         g_st.programs++;
         return p;
     }
@@ -1829,9 +1838,10 @@ static void flush_impl(void) {
         glBindSampler(1, g_point);
     }
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s->tex ? s->tex : g_white);
-    glBindSampler(0, s->sampler);
-    if (s->hw && g_mt) {
+    if (!(s->hw && g_mt)) {  /* with several textures, unit 0 gets the batch's first one below instead */
+        glBindTexture(GL_TEXTURE_2D, s->tex ? s->tex : g_white);
+        glBindSampler(0, s->sampler);
+    } else {
         glBindTexture(GL_TEXTURE_2D, g_bt[0] ? g_bt[0] : g_white);
         glBindSampler(0, g_bs[0]);
         for (int k = 1, n = pg ? batch_units() : MT_SLOTS; k < n; k++) {
@@ -3065,6 +3075,7 @@ void rt_gpu_report(void) {
            g_st.seg_ns[0] / 1e6 / fr, g_st.seg_ns[1] / 1e6 / fr, g_st.seg_ns[2] / 1e6 / fr, g_st.seg_ns[3] / 1e6 / fr);
     printf("[gpu] %llu hardware draws kept the state of the draw before\n", g_st.state_cached);
     if (g_mt) printf("[gpu] %llu draws joined a batch with another texture\n", g_mt_joined);
+    if (px_on) printf("[gpu] %llu texture names from the pool, %llu waits to fill it\n", px_tex_names, px_tex_fills);
     if (g_ar || px_fence_lost()) {
         extern unsigned long long px_fence_waits, px_fence_failures;
         printf("[gpu] %llu times the mapped buffers were full, %llu waits for their fences, %llu fences that failed\n", g_ar_miss, px_fence_waits, px_fence_failures);

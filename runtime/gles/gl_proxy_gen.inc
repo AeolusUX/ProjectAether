@@ -578,13 +578,6 @@ void px_glGenSamplers(GLsizei n, GLuint *samplers) {
     struct pxs_glGenSamplers pq_ = { .n = n, .samplers = samplers };
     px_sync(pxs_run_glGenSamplers, &pq_);
 }
-struct pxs_glGenTextures { GLsizei n; GLuint *textures; };
-static void pxs_run_glGenTextures(void *p) { struct pxs_glGenTextures *pq_ = p; glGenTextures(pq_->n, pq_->textures); }
-void px_glGenTextures(GLsizei n, GLuint *textures) {
-    if (!px_on || px_gl_thread()) { glGenTextures(n, textures); return; }
-    struct pxs_glGenTextures pq_ = { .n = n, .textures = textures };
-    px_sync(pxs_run_glGenTextures, &pq_);
-}
 struct pxs_glGenVertexArrays { GLsizei n; GLuint *arrays; };
 static void pxs_run_glGenVertexArrays(void *p) { struct pxs_glGenVertexArrays *pq_ = p; glGenVertexArrays(pq_->n, pq_->arrays); }
 void px_glGenVertexArrays(GLsizei n, GLuint *arrays) {

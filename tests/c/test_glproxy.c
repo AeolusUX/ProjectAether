@@ -9,6 +9,7 @@
 #define glFinish m_glFinish
 #define glGetError m_glGetError
 #define glWaitSync m_glWaitSync
+#define glGenTextures m_glGenTextures
 #define SDL_GL_MakeCurrent m_SDL_GL_MakeCurrent
 #define SDL_GL_CreateContext m_SDL_GL_CreateContext
 #define SDL_GL_DestroyContext m_SDL_GL_DestroyContext
@@ -44,6 +45,13 @@ void m_glDeleteSync(GLsync s) { (void)s; __atomic_add_fetch(&m_deletes, 1, SEQ);
 void m_glFinish(void) { __atomic_add_fetch(&m_finishes, 1, SEQ); }
 GLenum m_glGetError(void) { GLenum e = m_error; m_error = GL_NO_ERROR; return e; }
 void m_glWaitSync(GLsync s, GLbitfield f, GLuint64 t) { (void)s; (void)f; (void)t; }
+static int m_gentex_calls, m_gentex_on_gl;
+static GLuint m_next_tex = 1;
+void m_glGenTextures(GLsizei n, GLuint *t) {
+    m_gentex_calls++;
+    m_gentex_on_gl += t_gl;
+    for (GLsizei i = 0; i < n; i++) t[i] = m_next_tex++;
+}
 
 /* which MakeCurrent calls fail, counted from 1 over the whole process; and who has which context */
 static int m_mc_fail[8], m_mc_calls;
@@ -192,6 +200,27 @@ static void thread_fences(void) {
     px_fence_wait(1);
     CHECK("fence: the next one is waited for as usual", !px_fence_busy[1] && m_finishes == 1);
 }
+/* P05: texture names from a pool on the recording thread */
+static void *other_gen(void *u) { GLuint t; px_glGenTextures(1, &t); *(GLuint *)u = t; return NULL; }
+static void texture_pool(void) {
+    setenv("BIFROST_SHADER_THREAD", "0", 1);
+    CHECK("the GL thread starts", start() == 1 && px_on);
+    const unsigned long long w0 = px_wait_count();
+    GLuint names[200];
+    int unique = 1, inorder = 1;
+    for (int i = 0; i < 100; i++) px_glGenTextures(1, &names[i]);
+    px_glGenTextures(3, &names[100]);
+    for (int i = 0; i < 103; i++) { for (int j = 0; j < i; j++) unique &= names[i] != names[j]; inorder &= !i || names[i] == names[i - 1] + 1; }
+    CHECK("P05: 103 names in 2 waits for the GL thread, not 101", m_gentex_calls == 2 && px_tex_fills == 2 && px_tex_names == 103);
+    CHECK("P05: made on the GL thread, each name once, in GL's order", m_gentex_on_gl == 2 && unique && inorder);
+    CHECK("P05: the waits are counted where the renderer counts them", px_wait_count() - w0 >= 2);
+    GLuint o = 0; pthread_t th; pthread_create(&th, NULL, other_gen, &o); pthread_join(th, NULL);
+    CHECK("P05: another thread asks GL itself (one more wait), and gets a name not in the pool", m_gentex_calls == 3 && o == 129);
+    GLuint big[100]; px_glGenTextures(100, big);
+    CHECK("P05: more than the pool at once: asked of GL as one call", m_gentex_calls == 4 && big[0] == 130);
+    px_SDL_GL_DestroyContext(C);
+    CHECK("P05: the pool goes with the context", px_tex_n == 0);
+}
 static void normal_start(void) {
     unsetenv("BIFROST_SHADER_THREAD");
     setenv("BIFROST_PRESENT_THREAD", "1", 1);
@@ -277,6 +306,7 @@ int main(void) {
     in_child("present restore fails", present_thread_no_restore);
     in_child("present thread's own context fails", present_thread_own_context_fails);
     in_child("fences on the GL thread", thread_fences);
+    in_child("texture name pool", texture_pool);
     in_child("all threads start", normal_start);
     in_child("affinity off", pin_off);
     in_child("affinity all", pin_full);

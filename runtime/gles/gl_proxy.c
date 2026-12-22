@@ -129,6 +129,46 @@ void px_sync(void (*fn)(void *), void *arg) {
 
 #include "gl_proxy_gen.inc"
 
+/* a call on the GL thread, with the caller waiting: several queries for one wait (rt_gpu_gles.c's new programs) */
+void px_call(void (*fn)(void *), void *arg) {
+    if (!px_on || t_gl) fn(arg);
+    else px_sync(fn, arg);
+}
+
+/* Texture names: each glGenTextures used to wait for the GL thread to run every call recorded before it. The
+ * thread that records the calls takes them from a pool instead, filled PX_TEX_POOL at a time by one such wait. A
+ * name in the pool is GL's (generated, not yet bound), so GL gives it to nothing else; the pool goes with the
+ * context (px_SDL_GL_DestroyContext). Another thread, or a call on the GL thread, asks GL as before. */
+#define PX_TEX_POOL 64
+static GLuint px_tex_pool[PX_TEX_POOL];
+static int px_tex_n;
+static pthread_t px_tex_owner;
+static int px_tex_owned;
+unsigned long long px_tex_names, px_tex_fills;
+struct pxtexgen { GLuint *out; GLsizei n; };
+static void pxs_gentex(void *p) { struct pxtexgen *q = p; glGenTextures(q->n, q->out); }
+void px_glGenTextures(GLsizei n, GLuint *textures) {
+    if (!px_on || t_gl) { glGenTextures(n, textures); return; }
+    if (!px_tex_owned) { px_tex_owner = pthread_self(); px_tex_owned = 1; }
+    if (!pthread_equal(px_tex_owner, pthread_self()) || n <= 0 || n > PX_TEX_POOL) {
+        struct pxtexgen q = { textures, n };
+        px_sync(pxs_gentex, &q);
+        return;
+    }
+    for (GLsizei i = 0; i < n; i++) {
+        if (!px_tex_n) {
+            struct pxtexgen q = { px_tex_pool, PX_TEX_POOL };
+            px_sync(pxs_gentex, &q);
+            px_tex_fills++;
+            /* handed out from the end: the lowest name first, as GL would */
+            for (int a = 0, b = PX_TEX_POOL - 1; a < b; a++, b--) { GLuint t = px_tex_pool[a]; px_tex_pool[a] = px_tex_pool[b]; px_tex_pool[b] = t; }
+            px_tex_n = PX_TEX_POOL;
+        }
+        textures[i] = px_tex_pool[--px_tex_n];
+    }
+    px_tex_names += (unsigned long long)n;
+}
+
 /* Only a fence the GPU has signalled shows that a frame's quarter of the arena is free again. A fence that was
  * not made, a wait that failed (a lost context among others) or one that takes longer than PX_FENCE_PATIENCE
  * seconds is waited for with glFinish instead, once, and px_fence_lost() tells the arena's owner to turn the
@@ -769,6 +809,7 @@ bool px_SDL_GL_MakeCurrent(SDL_Window *w, SDL_GLContext c) {
 }
 static void pxr_destroy(void *p) { pb_stop(); pt_stop(); SDL_GL_MakeCurrent(NULL, NULL); SDL_GL_DestroyContext(*(SDL_GLContext *)p); }
 bool px_SDL_GL_DestroyContext(SDL_GLContext c) {
+    px_tex_n = 0;  /* the pool's names were the context's */
     if (!px_on || t_gl) return SDL_GL_DestroyContext(c);
     px_sync(pxr_destroy, &c);
     return true;
