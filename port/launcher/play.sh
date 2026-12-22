@@ -67,11 +67,11 @@ fi
 # stops the setup's process group and waits until all of it is gone, so that the next launch never meets a part
 # of it still writing
 stop_setup() {
-  local i guard
+  local _ guard
   kill -TERM -- "-$1" 2>/dev/null
   ( sleep 20; kill -KILL -- "-$1" 2>/dev/null ) & guard=$!
   wait "$1" 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     kill -0 -- "-$1" 2>/dev/null || break
     sleep 1
   done
