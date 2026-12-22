@@ -21,7 +21,9 @@ get_controls
 # gptokeyb2 only adds the firmware's hotkey exit (L3 or Guide on some devices).
 
 GAMEDIR="$(cd "$(dirname "$0")" && pwd)/aethergos"
-cd $GAMEDIR
+# muOS keeps the launchers in ROMS/Ports and the port folders in ports, both at the top of the card
+[ -d "$GAMEDIR" ] || GAMEDIR="/$directory/ports/aethergos"
+cd "$GAMEDIR" || { pm_finish; exit 1; }
 > "$GAMEDIR/log.txt" && exec > >(tee "$GAMEDIR/log.txt") 2>&1
 
 [ -n "${sdl_controllerconfig:-}" ] && export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"

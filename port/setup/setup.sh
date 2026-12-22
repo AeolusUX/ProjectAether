@@ -23,6 +23,19 @@ follow() {
   wait $job
 }
 count() { ls "$B/obj" 2>/dev/null | grep "^$1_.*\.o$"; }
+# pool N FUNCTION: FUNCTION on each line of stdin, N at a time; fails when one of them fails.
+# For BusyBox's xargs, which has no -d (muOS may have it); GNU xargs (dArkOS, KNULLI) builds as before.
+pool() {
+  local n=$1 fn=$2 f p st=0 pids=()
+  while IFS= read -r f; do
+    "$fn" "$f" & pids+=($!)
+    if [ ${#pids[@]} -ge "$n" ]; then wait "${pids[0]}" || st=1; pids=("${pids[@]:1}"); fi
+  done
+  for p in "${pids[@]}"; do wait "$p" || st=1; done
+  return $st
+}
+gnu_xargs=0
+printf 'x\n' | xargs -d '\n' -P 2 -I{} true {} 2>/dev/null && gnu_xargs=1
 
 status 0 "Looking for your game"
 free=$(df -Pm "$port" | awk 'NR==2 {print $4}')
@@ -39,6 +52,7 @@ if [ -z "$iso" ]; then
   fail "Put your $game_title ISO (US) in ports/$port_id/gamedata."
 fi
 say "game: $iso"
+[ $gnu_xargs = 1 ] || say "xargs has no -d: building with the shell's own job pool"
 
 # the objects stay valid until the translation itself changes: an update of the port only links again
 code=$(cat setup/CODE_VERSION)
@@ -72,11 +86,19 @@ if [ ! -f "$B/compiled" ]; then
       tool as "$B/obj/$b.s" -o "$B/obj/$b.tmp" && rm -f "$B/obj/$b.s" && mv -f "$B/obj/$b.tmp" "$B/obj/$b.o"
   }
   export -f fast full
-  ls "$B"/src/cold_*.c "$B/src/stubs.c" "$B/src/table.c" "$B/src/module_info.c" | xargs -d '\n' -P "$jobs" -I{} bash -c 'fast "$1"' _ {} &
+  if [ $gnu_xargs = 1 ]; then
+    ls "$B"/src/cold_*.c "$B/src/stubs.c" "$B/src/table.c" "$B/src/module_info.c" | xargs -d '\n' -P "$jobs" -I{} bash -c 'fast "$1"' _ {} &
+  else
+    ls "$B"/src/cold_*.c "$B/src/stubs.c" "$B/src/table.c" "$B/src/module_info.c" | pool "$jobs" fast &
+  fi
   follow "Building the game (1 of 2)" 30 35 32 count cold || fail "Building the game failed."
   say "fast part built"
   # three at a time: kinder to the chip's temperature and to memory than all four cores
-  ls -S "$B"/src/hot_*.c | xargs -d '\n' -P "$jobs" -I{} bash -c 'full "$1"' _ {} &
+  if [ $gnu_xargs = 1 ]; then
+    ls -S "$B"/src/hot_*.c | xargs -d '\n' -P "$jobs" -I{} bash -c 'full "$1"' _ {} &
+  else
+    ls -S "$B"/src/hot_*.c | pool "$jobs" full &
+  fi
   follow "Building the game (2 of 2)" 35 97 16 count hot || fail "Building the game failed."
   say "optimised part built"
   touch "$B/compiled"; rm -rf "$B/src" "$B/translate.progress"

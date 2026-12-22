@@ -15,7 +15,7 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 
 ## Display and controls on other firmwares
 
-`play.sh` uses `lib/fbdev/libSDL3.so.0` when there is a `/dev/fb0` and no connected KMS/DRM display, as on KNULLI's H700 and A133 builds, and writes which one it chose to the first line of `play.log`. `AETHER_FBDEV=1` or `0` decides it instead.
+`play.sh` uses `lib/fbdev/libSDL3.so.0` when there is a `/dev/fb0` and no connected KMS/DRM display, as on KNULLI's H700 and A133 builds and on muOS, and writes which one it chose to the first line of `play.log`. `AETHER_FBDEV=1` or `0` decides it instead.
 
 A `controls.txt` next to `play.sh` replaces the package's `setup/controls.txt`, and an update of the port leaves it alone. It is for handhelds whose button mapping comes out swapped.
 
@@ -33,7 +33,7 @@ In *Ghost of Sparta*, a line `BIFROST_MIST_SWITCH=1` in that file adds test choi
 | `runtime/gles/` | The OpenGL ES renderer and the modified runtime |
 | `tools/hdpack/` | The texture pack converter, for the handheld and for a PC |
 | `docker/arm64-build/` | The ARM64 build for a PC |
-| `docker/sdl3-fbdev/` | The SDL for framebuffer handhelds (KNULLI on the H700 and A133): its video driver patch and build |
+| `docker/sdl3-fbdev/` | The SDL for framebuffer handhelds (KNULLI on the H700 and A133, muOS): its video driver patch and build |
 | `scripts/stage5/` | The development launcher, and the replay, speed and comparison tools |
 | `scripts/stage4/` | Checks for the runtime on its own |
 | `scripts/stage3/` | Disc image preparation |

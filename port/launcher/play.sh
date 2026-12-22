@@ -10,7 +10,7 @@ mkdir -p save gamedata build textures
 # the player's settings: made from the defaults when missing, so an update leaves them alone
 [ -f settings.txt ] || cp setup/settings-default.txt settings.txt
 export LD_LIBRARY_PATH="$port/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" MESA_SHADER_CACHE_DISABLE=true
-# a framebuffer and no KMS/DRM display (KNULLI on the H700 and A133): the SDL in lib/fbdev draws through the
+# a framebuffer and no KMS/DRM display (KNULLI on the H700 and A133, and muOS): the SDL in lib/fbdev draws through the
 # GPU driver's own fbdev EGL. AETHER_FBDEV=1 or 0 decides it instead.
 display=kms
 fbdev=${AETHER_FBDEV:-}
