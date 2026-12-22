@@ -5,7 +5,7 @@
 set -u
 export REPO=${REPO:-/repo} DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends \
-  python3 busybox dosfstools exfatprogs gcc libc6-dev procps util-linux file time strace bc binutils >/dev/null || { echo "apt-get failed"; exit 1; }
+  python3 busybox dosfstools exfatprogs gcc libc6-dev procps util-linux file time strace bc binutils libgles-dev libsdl3-dev >/dev/null || { echo "apt-get failed"; exit 1; }
 id t >/dev/null 2>&1 || useradd -m -u 1000 t
 mkdir -p /x/xdev/aethercoo /x/small/aethercoo /x/ci /x/hd
 chown t /x/xdev /x/small /x

@@ -31,9 +31,15 @@ A `controls.txt` next to `play.sh` replaces the package's `setup/controls.txt` (
 
 On PowerVR the renderer passes each draw's parameters in a storage block instead of a buffer texture, because the driver otherwise starts the GPU once per batch. `BIFROST_PAR_SSBO=0` or `1` decides it instead.
 
+## When the GPU or a context fails
+
+- A frame's quarter of the mapped buffers is written again only after its fence is signalled. A fence that was not made, a failed wait (a lost context too) or one not done after 10 s is waited for with `glFinish` once; the mapped buffers are then turned off for the rest of the run, and `play.log` says so (`fences that failed` in the end statistics).
+- When the GL thread, the shader thread or the present thread cannot take its context, the game goes on without that thread, with the context on the drawing thread again, and `play.log` names the step that failed. If the drawing thread cannot take its own context back, nothing more is drawn and that is logged too.
+- A mapped buffer that cannot be made leaves nothing behind: every batch then uploads buffers of its own, as with `BIFROST_NO_ARENA=1`.
+
 ## Test switches
 
-To try GL-thread affinity, put a line containing `BIFROST_AFFINITY=1` in `test-switches.txt` next to `play.sh`. It is off by default.
+To try GL-thread affinity, put a line containing `BIFROST_AFFINITY=1` in `test-switches.txt` next to `play.sh`. It is off by default. It gives the GL thread the last CPU the game may use (`sched_getaffinity`, so a firmware's or cpuset's limits count) and takes only that CPU from the other threads' own masks; with fewer than four allowed CPUs it changes nothing. `play.log` says which CPUs it used.
 
 In *Ghost of Sparta*, a line `BIFROST_MIST_SWITCH=1` in that file adds test choices to Visual Effects: Low with the rain, Low without the sea mist, and Low without both.
 

@@ -15,3 +15,4 @@ void px_kick(void);
 void px_vertex_wait(uint64_t seq);  /* the calls after it use vertices up to this job of the vertex thread */
 void px_fence(int i);
 void px_fence_wait(int i);
+int px_fence_lost(void);  /* a fence could not show its frame done (the GL thread waited for the whole GPU instead) */

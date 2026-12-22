@@ -221,33 +221,9 @@ static void next_vb(void) {
 }
 static ptrdiff_t ar_put(const void *data, size_t size, size_t align);
 static GLint sw_vertices(const void *v, uint32_t n);  /* CPU-transformed vertices for the next glDrawArrays: its first vertex */
-/* The arena: vertices, indices and parameter blocks of the batches go straight into buffers that stay mapped
- * (GL_EXT_buffer_storage). A batch used to fill three buffers of its own with glBufferData, which cost the
- * GL thread about 10 ms a frame in fights and one more copy. A quarter of each buffer holds one frame, with a
- * fence: the quarter is written again when the GPU is done with it. A batch that does not fit goes the old
- * way. BIFROST_NO_ARENA=1: all of them. */
-#define AR_SEGS 4
-#define AR_SEG ((size_t)6 << 20)
-#define AR_WIN 65536u  /* texels in a parameter window: what GLES 3.2 guarantees for a texture buffer */
-#define AR_WINS 2      /* windows per frame */
-static uint8_t *g_ar, *g_arp;
-static GLuint g_ar_bo, g_arp_bo, g_ar_hw_vao, g_ar_sw_vao, g_arp_tex[AR_SEGS * AR_WINS];
-static int g_ar_seg, g_arp_win;
-static size_t g_ar_pos;       /* in the frame's quarter */
-static uint32_t g_arp_pos;    /* in the window */
+#include "rt_gpu_arena.h"
 static int g_par_base = -1;   /* the batch's first texel in the window; -1: the batch uploads its own buffer */
 static uint32_t g_par_lim;    /* texels the batch may have */
-static unsigned long long g_ar_miss;
-/* offset in the buffer, a multiple of `align` (the vertex size: GL counts whole vertices), or -1 */
-static ptrdiff_t ar_put(const void *data, size_t size, size_t align) {
-    if (!g_ar) return -1;
-    size_t end = (size_t)(g_ar_seg + 1) * AR_SEG, o = (size_t)g_ar_seg * AR_SEG + g_ar_pos;
-    o = (o + align - 1) / align * align;
-    if (o + size > end) { g_ar_miss++; return -1; }
-    memcpy(g_ar + o, data, size);
-    g_ar_pos = o + size - (size_t)g_ar_seg * AR_SEG;
-    return (ptrdiff_t)o;
-}
 /* A hardware batch whose vertices go straight into the arena (the vertex thread writes them there): where it
  * starts, or -1 when it collects them in g_hverts. It stays in one piece: nothing else may be put after it
  * until it is drawn (g_hb_end). */
@@ -256,15 +232,6 @@ static size_t g_hb_end;
 static uint64_t g_hb_seq;  /* its last job */
 static int hb_fits(size_t at, size_t verts, size_t idx) {  /* with its indices, which follow at the flush */
     return at + verts * sizeof(GpuHwVertex) + idx * sizeof(uint32_t) + 4 <= (size_t)(g_ar_seg + 1) * AR_SEG;
-}
-static void ar_next_frame(void) {
-    if (!g_ar) return;
-    px_fence(g_ar_seg);
-    g_ar_seg = (g_ar_seg + 1) % AR_SEGS;
-    px_fence_wait(g_ar_seg);
-    g_ar_pos = 0;
-    g_arp_win = 0;
-    g_arp_pos = 0;
 }
 static GLuint g_copy;
 static GLint c_off;
@@ -807,48 +774,10 @@ static void sw_layout(void) {
     for (GLuint i = 0; i < 5; i++) glEnableVertexAttribArray(i);
 }
 
-#ifndef GL_MAP_PERSISTENT_BIT_EXT
-#define GL_MAP_PERSISTENT_BIT_EXT 0x0040
-#define GL_MAP_COHERENT_BIT_EXT 0x0080
-#endif
-typedef void (*BufferStorageFn)(GLenum, GLsizeiptr, const void *, GLbitfield);
-/* during start-up, when the GL context is still this thread's */
-static void ar_init(void) {
+/* during start-up, when the GL context is still this thread's (rt_gpu_arena.h) */
+static void ar_start(void) {
     if (getenv("BIFROST_NO_ARENA") || !SDL_GL_ExtensionSupported("GL_EXT_buffer_storage")) return;
-    BufferStorageFn storage = (BufferStorageFn)SDL_GL_GetProcAddress("glBufferStorageEXT");
-    if (!storage) return;
-    const GLbitfield fl = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT;
-    const size_t psize = (size_t)AR_SEGS * AR_WINS * AR_WIN * 16;
-    glGenBuffers(1, &g_ar_bo);
-    glGenBuffers(1, &g_arp_bo);
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ar_bo);
-    storage(GL_ARRAY_BUFFER, (GLsizeiptr)(AR_SEGS * AR_SEG), NULL, fl);
-    uint8_t *a = glMapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(AR_SEGS * AR_SEG), fl);
-    glBindBuffer(GL_TEXTURE_BUFFER, g_arp_bo);
-    storage(GL_TEXTURE_BUFFER, (GLsizeiptr)psize, NULL, fl);
-    g_arp = glMapBufferRange(GL_TEXTURE_BUFFER, 0, (GLsizeiptr)psize, fl);
-    glGenTextures(AR_SEGS * AR_WINS, g_arp_tex);
-    for (int i = 0; i < AR_SEGS * AR_WINS; i++) {
-        glBindTexture(GL_TEXTURE_BUFFER, g_arp_tex[i]);
-        glTexBufferRange(GL_TEXTURE_BUFFER, GL_RGBA32F, g_arp_bo, (GLintptr)((size_t)i * AR_WIN * 16), (GLsizeiptr)AR_WIN * 16);
-    }
-    glBindBuffer(GL_TEXTURE_BUFFER, 0);
-    glGenVertexArrays(1, &g_ar_hw_vao);
-    glBindVertexArray(g_ar_hw_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ar_bo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ar_bo);
-    hw_layout();
-    glGenVertexArrays(1, &g_ar_sw_vao);
-    glBindVertexArray(g_ar_sw_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ar_bo);
-    sw_layout();
-    glBindVertexArray(0);
-    int bad = !a || !g_arp;
-    while (glGetError() != GL_NO_ERROR) bad = 1;
-    if (bad) { fprintf(stderr, "[gpu] no arena: every batch uploads buffers of its own\n"); return; }
-    g_ar = a;
-    printf("[gpu] batches go into mapped buffers (%zu MB)\n", (AR_SEGS * AR_SEG + psize) >> 20);
+    ar_init((BufferStorageFn)SDL_GL_GetProcAddress("glBufferStorageEXT"), hw_layout, sw_layout);
 }
 
 /* BIFROST_PAR_SSBO=1 or 0 overrides the choice by driver */
@@ -866,20 +795,27 @@ int rt_gpu_init(void *window, const char *driver) {
     g_win = window;
     g_ctx = SDL_GL_CreateContext(g_win);
     if (!g_ctx) { fprintf(stderr, "[gpu] SDL_GL_CreateContext: %s\n", SDL_GetError()); g_win = NULL; return 0; }
-    SDL_GL_MakeCurrent(g_win, g_ctx);
-    SDL_GL_SetSwapInterval(rt_gpu_opt.vsync ? 1 : 0);
-    g_prog = link_program(k_vs, k_fs);
-    g_present = link_program(k_present_vs, k_present_fs);
-    g_copy = link_program(k_copy_vs, k_copy_fs);
-    use_prog(g_copy);
-    glUniform1i(glGetUniformLocation(g_copy, "u_tex"), 0);
-    c_off = glGetUniformLocation(g_copy, "u_off");
-    if (!g_prog || !g_present) {
+    if (!SDL_GL_MakeCurrent(g_win, g_ctx)) {
+        fprintf(stderr, "[gpu] SDL_GL_MakeCurrent: %s\n", SDL_GetError());
         SDL_GL_DestroyContext(g_ctx);
         g_ctx = NULL;
         g_win = NULL;
         return 0;
     }
+    SDL_GL_SetSwapInterval(rt_gpu_opt.vsync ? 1 : 0);
+    g_prog = link_program(k_vs, k_fs);
+    g_present = link_program(k_present_vs, k_present_fs);
+    g_copy = link_program(k_copy_vs, k_copy_fs);
+    if (!g_prog || !g_present || !g_copy) {
+        fprintf(stderr, "[gpu] a shader program of the renderer did not build (draw %u, present %u, copy %u)\n", g_prog, g_present, g_copy);
+        SDL_GL_DestroyContext(g_ctx);
+        g_ctx = NULL;
+        g_win = NULL;
+        return 0;
+    }
+    use_prog(g_copy);
+    glUniform1i(glGetUniformLocation(g_copy, "u_tex"), 0);
+    c_off = glGetUniformLocation(g_copy, "u_off");
     use_prog(g_prog);
     glUniform1i(glGetUniformLocation(g_prog, "u_tex"), 0);
     u_scr = glGetUniformLocation(g_prog, "u_scr");
@@ -968,7 +904,7 @@ int rt_gpu_init(void *window, const char *driver) {
         sw_layout();
     }
 
-    if (g_par_buf_mode) ar_init();
+    if (g_par_buf_mode) ar_start();
     glGenFramebuffers(1, &g_read_fbo);
     glGenFramebuffers(1, &g_draw_fbo);
     g_point = make_sampler(GL_NEAREST);
@@ -2932,10 +2868,17 @@ static void run_list_timed(uint32_t list, uint32_t stall, uint32_t id) {
                (double)(g_st.upload_bytes - b0) / 1048576.0, (unsigned long long)(g_texup_ns - x0) / 1000000, (unsigned long long)(g_st.readbacks - r0), (unsigned long long)(px_wait_count() - w0));
 }
 static void shutdown_impl(void);
+static int g_worker_ok;  /* under g_qm: 0 starting, 1 it has the context, -1 it could not take it and has ended */
 static void *ge_worker(void *u) {
     (void)u;
     t_worker = 1;
-    SDL_GL_MakeCurrent(g_win, g_ctx);
+    const int ok = SDL_GL_MakeCurrent(g_win, g_ctx);  /* with the GL thread: always (it keeps the context) */
+    if (!ok) fprintf(stderr, "[gpu] the display list thread could not take the GL context: %s\n", SDL_GetError());
+    pthread_mutex_lock(&g_qm);
+    g_worker_ok = ok ? 1 : -1;
+    pthread_cond_broadcast(&g_qd);
+    pthread_mutex_unlock(&g_qm);
+    if (!ok) return NULL;
     for (;;) {
         pthread_mutex_lock(&g_qm);
         while (g_qhead == g_qtail) pthread_cond_wait(&g_qc, &g_qm);
@@ -2960,6 +2903,13 @@ static void *ge_worker(void *u) {
     SDL_GL_MakeCurrent(g_win, NULL);
     return NULL;
 }
+/* the context back on this thread; when even that fails nothing can be drawn: the renderer stops drawing */
+static int gpu_take_context(const char *when) {
+    if (SDL_GL_MakeCurrent(g_win, g_ctx)) return 1;
+    fprintf(stderr, "[gpu] the drawing thread could not take the GL context back %s: %s. Nothing is drawn from here on\n", when, SDL_GetError());
+    g_on = 0;
+    return 0;
+}
 int bifrost_ge_threaded(void) {
     if (g_threaded < 0) {
         const char *e = getenv("BIFROST_GE_THREAD");
@@ -2967,9 +2917,22 @@ int bifrost_ge_threaded(void) {
         if (g_threaded) {
             SDL_GL_MakeCurrent(g_win, NULL);
             { PxWindow pw = { g_present, rt_gpu_opt.nearest ? g_point : g_linear, g_point, g_linear, p_src, p_size, rt_gpu_opt.vsync ? 1 : 0, p_lift };
-              const char *gt = getenv("BIFROST_GL_THREAD"); if (gt && atoi(gt) > 0 && !px_start(g_win, g_ctx, &pw)) SDL_GL_MakeCurrent(g_win, g_ctx); }
-            if (pthread_create(&g_worker, NULL, ge_worker, NULL) != 0) { SDL_GL_MakeCurrent(g_win, g_ctx); g_threaded = 0; }
-            else printf("[gpu] display lists run on a thread of their own\n");
+              const char *gt = getenv("BIFROST_GL_THREAD");
+              if (gt && atoi(gt) > 0 && !px_start(g_win, g_ctx, &pw) && !gpu_take_context("after the GL thread did not start")) { g_threaded = 0; return 0; } }
+            g_worker_ok = 0;
+            if (pthread_create(&g_worker, NULL, ge_worker, NULL) != 0) {
+                fprintf(stderr, "[gpu] the display list thread could not be started\n");
+                g_threaded = 0;
+            } else {
+                pthread_mutex_lock(&g_qm);
+                while (!g_worker_ok) pthread_cond_wait(&g_qd, &g_qm);
+                const int ok = g_worker_ok;
+                pthread_mutex_unlock(&g_qm);
+                if (ok > 0) printf("[gpu] display lists run on a thread of their own\n");
+                else { pthread_join(g_worker, NULL); g_threaded = 0; }
+            }
+            /* one owner of the context: without the display list thread, this one (the GL thread keeps it) */
+            if (!g_threaded && !px_on && !gpu_take_context("after the display list thread did not start")) return 0;
         }
     }
     return g_threaded;
@@ -3102,7 +3065,10 @@ void rt_gpu_report(void) {
            g_st.seg_ns[0] / 1e6 / fr, g_st.seg_ns[1] / 1e6 / fr, g_st.seg_ns[2] / 1e6 / fr, g_st.seg_ns[3] / 1e6 / fr);
     printf("[gpu] %llu hardware draws kept the state of the draw before\n", g_st.state_cached);
     if (g_mt) printf("[gpu] %llu draws joined a batch with another texture\n", g_mt_joined);
-    if (g_ar) { extern unsigned long long px_fence_waits; printf("[gpu] %llu times the mapped buffers were full, %llu waits for their fences\n", g_ar_miss, px_fence_waits); }
+    if (g_ar || px_fence_lost()) {
+        extern unsigned long long px_fence_waits, px_fence_failures;
+        printf("[gpu] %llu times the mapped buffers were full, %llu waits for their fences, %llu fences that failed\n", g_ar_miss, px_fence_waits, px_fence_failures);
+    }
     printf("[gpu] hardware batches broken by:");
     for (int i = 0; i < 13; i++) if (g_why[i]) printf(" %s %llu,", k_why[i], g_why[i]);
     printf("\n");
@@ -3124,6 +3090,8 @@ static void shutdown_impl(void) {
     for (int i = 0; i < g_nsnaps; i++) glDeleteTextures(1, &g_snaps[i].tex);
     for (int i = 0; i < g_nsamps; i++) glDeleteSamplers(1, &g_samps[i].s);
     g_ntargets = g_nsnaps = g_nsamps = 0;
+    /* glUnmapBuffer is not one of gl_proxy.c's calls: with the GL thread, the context's end releases the arena */
+    if ((g_ar_bo || g_arp_bo) && !px_on) ar_release();
     SDL_GL_DestroyContext(g_ctx);
     g_ctx = NULL;
     g_win = NULL;

@@ -30,6 +30,8 @@ static int px_gl_thread(void) { return t_gl; }
 
 #define PX_SIZE ((size_t)64 << 20)
 #define SEQ __ATOMIC_SEQ_CST
+#define PX_STR_(x) #x
+#define PX_STR(x) PX_STR_(x)
 static uint8_t *px_buf;
 static size_t px_w, px_r;        /* bytes recorded and replayed, counted from the start */
 static size_t px_curlen;
@@ -127,20 +129,53 @@ void px_sync(void (*fn)(void *), void *arg) {
 
 #include "gl_proxy_gen.inc"
 
+/* Only a fence the GPU has signalled shows that a frame's quarter of the arena is free again. A fence that was
+ * not made, a wait that failed (a lost context among others) or one that takes longer than PX_FENCE_PATIENCE
+ * seconds is waited for with glFinish instead, once, and px_fence_lost() tells the arena's owner to turn the
+ * arena off at its next frame (rt_gpu_arena.h). */
+#define PX_FENCE_PATIENCE 10
 static GLsync px_fences[8];      /* GL thread only */
+static int px_fence_bad[8];      /* GL thread only: glFenceSync gave no fence for the work recorded before it */
 static int px_fence_busy[8];     /* set when the fence is recorded, cleared when the GL thread has seen it done */
-unsigned long long px_fence_waits;
-static void fence_set(int i) { if (px_fences[i]) glDeleteSync(px_fences[i]); px_fences[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); }
+static int px_fence_gone;        /* set by the GL thread, read by the arena's owner */
+unsigned long long px_fence_waits, px_fence_failures;
+int px_fence_lost(void) { return __atomic_load_n(&px_fence_gone, SEQ); }
+static void fence_done(int i) {
+    if (px_fences[i]) glDeleteSync(px_fences[i]);
+    px_fences[i] = 0;
+    px_fence_bad[i] = 0;
+    __atomic_store_n(&px_fence_busy[i], 0, SEQ);
+}
+static void fence_give_up(int i, const char *why, GLenum e) {
+    fprintf(stderr, "[gpu] fence %d: %s (GL error 0x%x): waiting for the whole GPU instead\n", i, why, (unsigned)e);
+    glFinish();  /* the exception: every call so far is done afterwards, this quarter's included */
+    px_fence_failures++;
+    __atomic_store_n(&px_fence_gone, 1, SEQ);
+    fence_done(i);
+}
+static void fence_set(int i) {
+    if (px_fences[i]) glDeleteSync(px_fences[i]);
+    px_fences[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    px_fence_bad[i] = !px_fences[i];
+}
+/* 1: fence i is done, or none was set; 0: not yet after ns */
 static int fence_poll(int i, uint64_t ns) {
-    if (px_fences[i]) {
-        if (glClientWaitSync(px_fences[i], ns ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, ns) == GL_TIMEOUT_EXPIRED) return 0;
-        glDeleteSync(px_fences[i]);
-        px_fences[i] = 0;
-        __atomic_store_n(&px_fence_busy[i], 0, SEQ);
-    }
+    if (px_fence_bad[i]) { fence_give_up(i, "no fence was made", glGetError()); return 1; }
+    if (!px_fences[i]) return 1;
+    const GLenum r = glClientWaitSync(px_fences[i], ns ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, ns);
+    if (r == GL_TIMEOUT_EXPIRED) return 0;
+    if (r == GL_ALREADY_SIGNALED || r == GL_CONDITION_SATISFIED) fence_done(i);
+    else fence_give_up(i, r == GL_WAIT_FAILED ? "the wait failed" : "the wait gave no answer", glGetError());
     return 1;
 }
-static void fence_wait(void *p) { while (!fence_poll(*(int *)p, 1000000000u)) {} }
+static void fence_wait(void *p) {
+    const int i = *(int *)p;
+    for (int s = 0; s < PX_FENCE_PATIENCE; s++) if (fence_poll(i, 1000000000u)) goto seen;
+    fence_give_up(i, "not done after " PX_STR(PX_FENCE_PATIENCE) " s", glGetError());
+seen:
+    /* this fence's call ran before this wait: no fence left means it was seen done (or given up) */
+    __atomic_store_n(&px_fence_busy[i], 0, SEQ);
+}
 /* the GL calls after this one use vertices the vertex thread is still writing: up to its job seq */
 struct pxvert { PxHdr h; uint64_t seq; };
 static void pxr_vertex_wait(void *p) { bifrost_vd_wait(((struct pxvert *)p)->seq, VD_GL); }
@@ -381,34 +416,83 @@ int bifrost_menu_show(const BifrostMenu *m) {
     return 1;
 }
 
-/* BIFROST_AFFINITY=1 (a test switch, off by default): the GL thread gets the last core to itself, and every other
- * thread of the game the cores before it, so the driver's work is never queued behind the game's. Threads made
- * later inherit the mask of the thread that makes them; the ones the GL thread makes leave its core themselves. */
-static int px_pinned;
-static cpu_set_t px_rest;
+/* BIFROST_AFFINITY=1 (a test switch, off by default): the GL thread gets the last core it may use to itself, and
+ * the game's other threads keep the cores they may use but that one, so the driver's work is never queued behind
+ * the game's. The cores are the ones this process may use (sched_getaffinity: a firmware or a cpuset may allow
+ * fewer than are online, or not in a row), and nothing is changed with fewer than PX_PIN_MIN of them: the audio,
+ * input and game threads need the rest. Each thread keeps its own mask without the GL core; a thread whose mask
+ * held only that core is left as it is. Threads made later inherit the mask of the thread that makes them; the
+ * ones the GL thread makes go back to the cores the process had (px_off_gl_core). */
+#define PX_PIN_MIN 4
+static int px_pinned, px_pin_core;
+static pid_t px_moved[512];  /* the threads moved off the GL core, given it back if the GL thread does not start */
+static int px_nmoved;
+static cpu_set_t px_rest;  /* the process's cores but the GL thread's */
 void px_off_gl_core(void) {
-    if (px_pinned) sched_setaffinity(0, sizeof(px_rest), &px_rest);
+    if (px_pinned && sched_setaffinity(0, sizeof(px_rest), &px_rest) != 0) perror("[gpu] BIFROST_AFFINITY: a GL helper thread");
 }
-static void px_pin_gl(void) {
+static void px_cpus(char *out, size_t size, const cpu_set_t *set) {
+    size_t n = 0;
+    out[0] = 0;
+    for (int i = 0; i < CPU_SETSIZE && n + 8 < size; i++)
+        if (CPU_ISSET(i, set)) n += (size_t)snprintf(out + n, size - n, n ? ",%d" : "%d", i);
+}
+/* 1 when pinned; the GL thread calls it for itself */
+static int px_pin_gl(void) {
     const char *e = getenv("BIFROST_AFFINITY");
-    if (!e || atoi(e) <= 0) return;
-    const long n = sysconf(_SC_NPROCESSORS_ONLN);
-    if (n < 3 || n > CPU_SETSIZE) { printf("[gpu] BIFROST_AFFINITY: %ld cores, left as they are\n", n); return; }
-    cpu_set_t gl;
-    CPU_ZERO(&gl); CPU_ZERO(&px_rest);
-    CPU_SET((int)n - 1, &gl);
-    for (int i = 0; i < (int)n - 1; i++) CPU_SET(i, &px_rest);
-    if (sched_setaffinity(0, sizeof(gl), &gl) != 0) { perror("[gpu] BIFROST_AFFINITY"); return; }
+    if (!e || atoi(e) <= 0) return 0;
+    cpu_set_t allowed, gl;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) { perror("[gpu] BIFROST_AFFINITY: sched_getaffinity"); return 0; }
+    char list[256];
+    px_cpus(list, sizeof(list), &allowed);
+    if (CPU_COUNT(&allowed) < PX_PIN_MIN) {
+        printf("[gpu] BIFROST_AFFINITY: %d cores to use (%s), fewer than %d: left as they are\n", CPU_COUNT(&allowed), list, PX_PIN_MIN);
+        return 0;
+    }
+    int chosen = -1;
+    for (int i = CPU_SETSIZE - 1; i >= 0 && chosen < 0; i--) if (CPU_ISSET(i, &allowed)) chosen = i;
+    CPU_ZERO(&gl);
+    CPU_SET(chosen, &gl);
+    px_rest = allowed;
+    CPU_CLR(chosen, &px_rest);
+    if (sched_setaffinity(0, sizeof(gl), &gl) != 0) { perror("[gpu] BIFROST_AFFINITY: sched_setaffinity"); return 0; }
     px_pinned = 1;
+    px_pin_core = chosen;
     const pid_t self = (pid_t)syscall(SYS_gettid);
-    int moved = 0;
+    int moved = 0, kept = 0, failed = 0;
     DIR *d = opendir("/proc/self/task");
     for (struct dirent *de; d && (de = readdir(d));) {
         const pid_t tid = (pid_t)atoi(de->d_name);
-        if (tid > 0 && tid != self && sched_setaffinity(tid, sizeof(px_rest), &px_rest) == 0) moved++;
+        cpu_set_t own;
+        if (tid <= 0 || tid == self) continue;
+        CPU_ZERO(&own);
+        if (sched_getaffinity(tid, sizeof(own), &own) != 0) { failed++; continue; }  /* it may have ended meanwhile */
+        if (!CPU_ISSET(chosen, &own)) { kept++; continue; }
+        CPU_CLR(chosen, &own);
+        CPU_AND(&own, &own, &allowed);
+        if (CPU_COUNT(&own) == 0) { kept++; continue; }  /* it may use the GL core only: not taken from it */
+        if (sched_setaffinity(tid, sizeof(own), &own) == 0) { moved++; if (px_nmoved < 512) px_moved[px_nmoved++] = tid; } else failed++;
     }
-    if (d) closedir(d);
-    printf("[gpu] the GL thread has core %ld to itself; %d other threads on cores 0-%ld (BIFROST_AFFINITY)\n", n - 1, moved, n - 2);
+    if (d) closedir(d); else perror("[gpu] BIFROST_AFFINITY: /proc/self/task");
+    char rest[256];
+    px_cpus(rest, sizeof(rest), &px_rest);
+    printf("[gpu] the GL thread has core %d to itself (of %s); %d other threads moved to %s, %d left as they were, %d failed (BIFROST_AFFINITY)\n",
+           chosen, list, moved, rest, kept, failed);
+    return 1;
+}
+/* the GL thread did not start: the threads it moved get the GL core back */
+static void px_unpin(void) {
+    if (!px_pinned) return;
+    for (int k = 0; k < px_nmoved; k++) {
+        cpu_set_t own;
+        CPU_ZERO(&own);
+        if (sched_getaffinity(px_moved[k], sizeof(own), &own) != 0) continue;
+        CPU_SET(px_pin_core, &own);
+        sched_setaffinity(px_moved[k], sizeof(own), &own);
+    }
+    px_nmoved = 0;
+    px_pinned = 0;
 }
 
 /* A thread that builds shader programs in a context of its own, sharing nothing: the Mali driver takes about
@@ -461,16 +545,24 @@ int px_build(PxBuild fn, const char *vs, const char *fs, const char *path, uint6
     pthread_mutex_unlock(&pb_m);
     return room;
 }
-/* on the GL thread, with px_ctx current on the window */
-static void pb_start(void) {
+/* on the GL thread, with px_ctx current on the window. Creating a context makes it current: px_ctx is made
+ * current again whatever happens. 0 when that failed, and the GL thread has no context. */
+static int pb_start(void) {
     const char *e = getenv("BIFROST_SHADER_THREAD");
-    if (e && !atoi(e)) return;
+    if (e && !atoi(e)) return 1;
     pb_ctx = SDL_GL_CreateContext(px_win);
-    SDL_GL_MakeCurrent(px_win, px_ctx);
+    if (!pb_ctx) fprintf(stderr, "[gpu] no shader thread: %s\n", SDL_GetError());
+    if (!SDL_GL_MakeCurrent(px_win, px_ctx)) {
+        fprintf(stderr, "[gpu] the GL thread could not take its context back after the shader thread's: %s\n", SDL_GetError());
+        if (pb_ctx) SDL_GL_DestroyContext(pb_ctx);
+        pb_ctx = NULL;
+        return 0;
+    }
     if (pb_ctx && pthread_create(&pb_th, NULL, pb_thread, NULL) == 0) {
         pb_on = 1;
         printf("[gpu] new shaders are built on a thread of their own\n");
-    } else if (pb_ctx) { SDL_GL_DestroyContext(pb_ctx); pb_ctx = NULL; }
+    } else if (pb_ctx) { fprintf(stderr, "[gpu] no shader thread: it could not be started\n"); SDL_GL_DestroyContext(pb_ctx); pb_ctx = NULL; }
+    return 1;
 }
 static void pb_stop(void) {
     if (!pb_on) return;
@@ -564,12 +656,14 @@ static void *pt_thread(void *u) {
     SDL_GL_MakeCurrent(NULL, NULL);
     return NULL;
 }
-/* on the GL thread, with px_ctx current on the window */
-static void pt_start(void) {
+/* on the GL thread, with px_ctx current on the window. Without a present thread the GL thread swaps the window
+ * itself, with px_ctx current on it again. 0 when that failed, and the GL thread has no context. */
+static int pt_start(void) {
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
     pt_ctx = SDL_GL_CreateContext(px_win);
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     if (!pt_ctx || !SDL_GL_MakeCurrent(NULL, px_ctx)) goto fail;
+    pt_ready = 0;
     if (pthread_create(&pt_th, NULL, pt_thread, NULL) != 0) goto fail;
     pthread_mutex_lock(&pt_m);
     while (!pt_ready) pthread_cond_wait(&pt_c, &pt_m);
@@ -577,12 +671,14 @@ static void pt_start(void) {
     if (pt_ready < 0) { pthread_join(pt_th, NULL); goto fail; }
     pt_on = 1;
     printf("[gpu] the window is swapped on a thread of its own\n");
-    return;
+    return 1;
 fail:
     fprintf(stderr, "[gpu] no present thread: %s\n", SDL_GetError());
-    SDL_GL_MakeCurrent(px_win, px_ctx);
+    const int back = SDL_GL_MakeCurrent(px_win, px_ctx);
+    if (!back) fprintf(stderr, "[gpu] the GL thread could not take its context back after the present thread's: %s\n", SDL_GetError());
     if (pt_ctx) SDL_GL_DestroyContext(pt_ctx);
     pt_ctx = NULL;
+    return back;
 }
 static void pt_stop(void) {
     if (!pt_on) return;
@@ -687,19 +783,35 @@ static void px_note(void (*run)(void *), uint64_t ns) {
         if (px_t[i].run == run || !px_t[i].run) { px_t[i].run = run; px_t[i].ns += ns; px_t[i].n++; return; }
     }
 }
-static int px_started;
+static int px_started;  /* 0 starting, 1 running, -1 the GL thread has no context and has ended */
+static void px_started_is(int v) {
+    pthread_mutex_lock(&px_m);
+    px_started = v;
+    pthread_cond_broadcast(&px_prod);
+    pthread_mutex_unlock(&px_m);
+}
 static void *px_thread(void *u) {
     (void)u;
     t_gl = 1;
     px_pin_gl();
-    SDL_GL_MakeCurrent(px_win, px_ctx);
-    pb_start();
+    if (!SDL_GL_MakeCurrent(px_win, px_ctx)) {
+        fprintf(stderr, "[gpu] the GL thread could not take the context: %s\n", SDL_GetError());
+        px_unpin();
+        px_started_is(-1);
+        return NULL;
+    }
+    int ok = pb_start();
     const char *pe = getenv("BIFROST_PRESENT_THREAD");
-    if (pe && atoi(pe) > 0) pt_start();
-    pthread_mutex_lock(&px_m);
-    px_started = 1;
-    pthread_cond_broadcast(&px_prod);
-    pthread_mutex_unlock(&px_m);
+    if (ok && pe && atoi(pe) > 0) ok = pt_start();
+    if (!ok) {  /* nothing of it is left: the caller takes the context back and draws on its own thread */
+        pb_stop();
+        pt_stop();
+        SDL_GL_MakeCurrent(NULL, NULL);
+        px_unpin();
+        px_started_is(-1);
+        return NULL;
+    }
+    px_started_is(1);
     for (;;) {
         size_t r = px_r;
         if (__atomic_load_n(&px_w, SEQ) == r) {
@@ -730,13 +842,22 @@ int px_start(SDL_Window *w, SDL_GLContext c, const PxWindow *pw) {
     px_every = getenv("BIFROST_WAKE_EVERY") != NULL;
     px_win = w;
     px_ctx = c;
+    px_timing = getenv("BIFROST_GL_TIMING") != NULL;  /* before the GL thread reads it */
     pthread_t th;
+    px_started = 0;
     if (pthread_create(&th, NULL, px_thread, NULL) != 0) { free(px_buf); px_buf = NULL; return 0; }
-    pthread_detach(th);
     pthread_mutex_lock(&px_m);
     while (!px_started) pthread_cond_wait(&px_prod, &px_m);  /* whether there is a present thread is known from here on */
+    const int started = px_started;
     pthread_mutex_unlock(&px_m);
-    px_timing = getenv("BIFROST_GL_TIMING") != NULL;
+    if (started < 0) {  /* it has let go of the context: the caller takes it back */
+        pthread_join(th, NULL);
+        free(px_buf);
+        px_buf = NULL;
+        fprintf(stderr, "[gpu] GL calls stay on the drawing thread\n");
+        return 0;
+    }
+    pthread_detach(th);
     px_on = 1;
     printf("[gpu] GL calls run on a thread of their own\n");
     return 1;
