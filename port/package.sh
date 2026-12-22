@@ -23,6 +23,9 @@ L=/usr/lib/aarch64-linux-gnu; G=/usr/lib/gcc/aarch64-linux-gnu/14
 # so they also start on firmwares older than this container
 O=/work/in/glibc-2.28
 [ -f $O/libc.so.6 ] || { echo "Run docker/glibc-2.28/get.sh first: $O is missing." >&2; exit 1; }
+# the oldest userspace supported (Debian 10's glibc, libstdc++ and libgcc_s), to check the result against: never shipped
+REF=/work/in/abi-ref
+[ -f $REF/libc.so.6 ] && [ -f $REF/libstdc++.so.6 ] && [ -f $REF/libgcc_s.so.1 ] || { echo "Run docker/abi-ref/get.sh first: $REF is missing." >&2; exit 1; }
 OLD_GLIBC="-include /work/repo/runtime/gles/glibc-compat.h -B $O -L $O"
 mkdir -p $A/{gamedata,textures,lib,runtime,tools/bin,tools/lib,setup/recomp,setup/include,setup/include-gcc,setup/include-tcc,licenses}
 cp "/work/repo/port/launcher/$launcher" /work/pkg/
@@ -86,9 +89,14 @@ objs=$(cd $A/runtime && ls rt_*.o gl_proxy.o bifrost_*.o | tr '\n' ' ')
 echo "-dynamic-linker /lib/ld-linux-aarch64.so.1 --hash-style=gnu --eh-frame-hdr --allow-shlib-undefined -z noexecstack --strip-debug crt1.o crti.o crtbegin.o @GAME@ $objs $libs ../lib/libSDL3.so.0 libGLESv2.so.2 libstdc++.so.6 libm.so.6 libgcc.a libgcc_s.so.1 libpthread.so.0 libdl.so.2 libc.so.6 libc_nonshared.a libgcc.a crtend.o crtn.o" >$A/runtime/link.rsp
 aarch64-linux-gnu-gcc-14 -O2 $OLD_GLIBC -I $R/ge-rebuild.CeQYHJ/include /work/repo/port/ui/setup-ui.c -o $A/setup-ui $A/lib/libSDL3.so.0 -lm -Wl,--allow-shlib-undefined
 aarch64-linux-gnu-gcc-14 -O3 -std=gnu11 -w -mcpu=cortex-a35 -pthread $OLD_GLIBC /work/repo/tools/hdpack/hdpack.c -o $A/hdpack -lm
-for f in $A/setup-ui $A/hdpack $A/lib/fbdev/libSDL3.so.0; do  # fail here rather than on an older handheld
-    if objdump -T "$f" | grep -qE 'GLIBC_2\.(29|[3-9][0-9])'; then echo "$f needs glibc newer than 2.28" >&2; exit 1; fi
-done
+# fail here rather than on an older handheld: what each program and library needs, against the oldest userspace,
+# with either SDL; and a game linked as setup.sh links it there, with a stand-in for the game's own code
+printf 'int aether_abi_stand_in;\n' | aarch64-linux-gnu-gcc-14 -x c -c - -o /tmp/abi-stand-in.o
+(cd $A/runtime && ${LD:-ld.bfd} -o /tmp/abi-game $(sed "s#@GAME@#/tmp/abi-stand-in.o#" link.rsp) --unresolved-symbols=ignore-all) || { echo "The trial link of the game failed." >&2; exit 1; }
+bash /work/repo/port/abi-check.sh --ref $REF --lib $A/lib $A/setup-ui $A/hdpack $A/lib/libSDL3.so.0 /tmp/abi-game
+bash /work/repo/port/abi-check.sh --ref $REF --lib $A/lib/fbdev $A/lib/fbdev/libSDL3.so.0 $A/setup-ui
+bash /work/repo/port/abi-check.sh --private $A/tools  # the build tools, with their own loader and libraries
+rm -f /tmp/abi-game /tmp/abi-stand-in.o
 cp /work/upstream/LICENSE $A/licenses/gow-psp-recomp-GPL-3.0.txt
 cp /work/repo/port/ui/RussoOne-OFL.txt $A/licenses/
 cp $O/libc6-copyright.txt $A/licenses/glibc-2.28.txt

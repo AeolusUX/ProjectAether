@@ -5,7 +5,7 @@
 set -u
 export REPO=${REPO:-/repo} DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends \
-  python3 busybox dosfstools exfatprogs gcc libc6-dev procps util-linux file time strace bc >/dev/null || { echo "apt-get failed"; exit 1; }
+  python3 busybox dosfstools exfatprogs gcc libc6-dev procps util-linux file time strace bc binutils >/dev/null || { echo "apt-get failed"; exit 1; }
 id t >/dev/null 2>&1 || useradd -m -u 1000 t
 mkdir -p /x/xdev/aethercoo /x/small/aethercoo /x/ci /x/hd
 chown t /x/xdev /x/small /x
@@ -32,6 +32,7 @@ clean; run as_t "${env_t[@]}" bash "$REPO/tests/port/test-migration.sh"
 clean; run as_t "${env_t[@]}" PATH="/bb:$PATH" bash "$REPO/tests/port/test-migration.sh"   # BusyBox's cp, mv, cmp, find, stat, flock ...
 run as_t env REPO="$REPO" bash "$REPO/tests/port/test-setup.sh"
 run as_t env REPO="$REPO" PATH="/bb:$PATH" bash "$REPO/tests/port/test-setup.sh"
+run as_t env REPO="$REPO" bash "$REPO/tests/port/test-abi.sh"
 hd_env=(env REPO="$REPO")
 [ $mounts = 1 ] && hd_env+=(SMALL_DIR=/x/hd)
 [ -f /baseline/hdpack.c ] && hd_env+=(BASELINE_SRC=/baseline/hdpack.c)   # the audited revision's, for before/after
