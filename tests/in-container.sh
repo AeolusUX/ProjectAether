@@ -5,13 +5,14 @@
 set -u
 export REPO=${REPO:-/repo} DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends \
-  python3 busybox dosfstools exfatprogs gcc libc6-dev procps util-linux file >/dev/null || { echo "apt-get failed"; exit 1; }
+  python3 busybox dosfstools exfatprogs gcc libc6-dev procps util-linux file time strace bc >/dev/null || { echo "apt-get failed"; exit 1; }
 id t >/dev/null 2>&1 || useradd -m -u 1000 t
-mkdir -p /x/xdev/aethercoo /x/small/aethercoo /x/ci
+mkdir -p /x/xdev/aethercoo /x/small/aethercoo /x/ci /x/hd
 chown t /x/xdev /x/small /x
 mounts=1
 mount -t tmpfs -o size=64m,mode=1777 tmpfs /x/xdev/aethercoo 2>/dev/null &&
-  mount -t tmpfs -o size=1m,mode=1777 tmpfs /x/small/aethercoo 2>/dev/null || mounts=0
+  mount -t tmpfs -o size=1m,mode=1777 tmpfs /x/small/aethercoo 2>/dev/null &&
+  mount -t tmpfs -o size=3m,mode=1777 tmpfs /x/hd 2>/dev/null || mounts=0
 ci=
 if [ $mounts = 1 ]; then
   truncate -s 64M /x/ci.img
@@ -31,6 +32,10 @@ clean; run as_t "${env_t[@]}" bash "$REPO/tests/port/test-migration.sh"
 clean; run as_t "${env_t[@]}" PATH="/bb:$PATH" bash "$REPO/tests/port/test-migration.sh"   # BusyBox's cp, mv, cmp, find, stat, flock ...
 run as_t env REPO="$REPO" bash "$REPO/tests/port/test-setup.sh"
 run as_t env REPO="$REPO" PATH="/bb:$PATH" bash "$REPO/tests/port/test-setup.sh"
+hd_env=(env REPO="$REPO")
+[ $mounts = 1 ] && hd_env+=(SMALL_DIR=/x/hd)
+[ -f /baseline/hdpack.c ] && hd_env+=(BASELINE_SRC=/baseline/hdpack.c)   # the audited revision's, for before/after
+run as_t "${hd_env[@]}" bash "$REPO/tests/hdpack/test-hdpack.sh"
 for t in "$REPO"/tests/c/run-*.sh; do [ -f "$t" ] && run as_t env REPO="$REPO" bash "$t"; done
 echo "=== overall: $([ $status = 0 ] && echo PASS || echo FAIL)"
 exit $status
