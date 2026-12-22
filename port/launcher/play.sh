@@ -4,11 +4,13 @@
 cd "$(dirname "$0")" || exit 1
 port=$PWD
 source setup/game.sh || exit 1
-export AETHER_GAME_TITLE="$game_title" AETHER_PORT_ID="$port_id"
-move_old_install
-mkdir -p save gamedata build textures
-# the player's settings: made from the defaults when missing, so an update leaves them alone
-[ -f settings.txt ] || cp setup/settings-default.txt settings.txt
+export AETHER_GAME_TITLE="$game_title" AETHER_PORT_ID="$port_id" AETHER_GAME_ID="$game_id"
+# one launch at a time: a second one (or a setup that is still stopping) would work on the same files
+if ! lock_install; then
+  echo "Project Aether: $port_id is already running or still stopping. Try again in a moment." >&2
+  exit 1
+fi
+trap unlock_install EXIT
 export LD_LIBRARY_PATH="$port/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" MESA_SHADER_CACHE_DISABLE=true
 # a framebuffer and no KMS/DRM display (KNULLI on the H700 and A133, and muOS): the SDL in lib/fbdev draws through the
 # GPU driver's own fbdev EGL. AETHER_FBDEV=1 or 0 decides it instead.
@@ -28,6 +30,24 @@ if [ "$fbdev" = 1 ] && [ -f lib/fbdev/libSDL3.so.0 ]; then
   export LD_LIBRARY_PATH="$port/lib/fbdev:$LD_LIBRARY_PATH" SDL_VIDEO_DRIVER=mali
   unset SDL_VIDEODRIVER
 fi
+# a problem before the game can start: on the screen until a button is pressed, and on stderr (log.txt)
+show_error() {
+  echo "Project Aether: $1" >&2
+  printf 'failed\t%s\n' "$1" >.launch-status 2>/dev/null && ./setup-ui .launch-status $$ >>setup-ui.log 2>&1
+  rm -f .launch-status
+  exit 1
+}
+# before anything is made here: the player's files from the old aether-coo or aether-gos folder
+move_old_install ||
+  show_error "Some of your files are still in ports/${port_id:0:6}-${port_id:6}: see ports/$port_id/move.log. Move or delete them, then start again."
+for d in save gamedata build textures; do
+  mkdir -p -- "$d" 2>/dev/null && [ -d "$d" ] && [ -w "$d" ] || show_error "ports/$port_id/$d could not be made. Is the card read-only or full?"
+done
+# the player's settings: made from the defaults when missing, so an update leaves them alone (never through a link)
+if [ ! -e settings.txt ] && [ ! -L settings.txt ]; then
+  cp setup/settings-default.txt settings.txt.tmp 2>/dev/null && mv -f settings.txt.tmp settings.txt ||
+    { rm -f settings.txt.tmp; show_error "ports/$port_id/settings.txt could not be made. Is the card full?"; }
+fi
 # controls.txt next to play.sh, if the player made one, replaces the package's buttons (setup/controls.txt)
 controls=setup/controls.txt
 # KNULLI names the face buttons the other way round, unless its Xbox layout for ports is on
@@ -44,14 +64,28 @@ if [ -f test-switches.txt ]; then
     esac
   done < test-switches.txt
 fi
+# stops the setup's process group and waits until all of it is gone, so that the next launch never meets a part
+# of it still writing
+stop_setup() {
+  local i guard
+  kill -TERM -- "-$1" 2>/dev/null
+  ( sleep 20; kill -KILL -- "-$1" 2>/dev/null ) & guard=$!
+  wait "$1" 2>/dev/null
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    kill -0 -- "-$1" 2>/dev/null || break
+    sleep 1
+  done
+  kill -KILL -- "-$1" 2>/dev/null
+  kill "$guard" 2>/dev/null; wait "$guard" 2>/dev/null
+}
 iso=$(find_disc)
-if [ -z "$iso" ] || [ ! -x "build/$port_id" ] || ! cmp -s VERSION build/version; then
+if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! cmp -s VERSION build/version; then
   rm -f build/status
   setsid bash setup/setup.sh "$port" >setup.log 2>&1 & pid=$!
   ./setup-ui build/status $pid >>setup-ui.log 2>&1; ui=$?
   # no screen: the setup still runs to its end
   [ $ui = 3 ] && wait $pid
-  if [ $ui = 2 ]; then kill -TERM -- -$pid 2>/dev/null; fi
+  if [ $ui = 2 ]; then stop_setup $pid; fi
   if [ $ui = 1 ] || [ $ui = 2 ] || ! cmp -s VERSION build/version; then exit 1; fi
   iso=$(find_disc) || exit 1
 fi
@@ -97,7 +131,7 @@ stop_game() {
   echo "launcher: the system asked the game to close (signal $(($1 - 128)))" >>play.log
   [ -z "$game_pid" ] || kill -TERM "$game_pid" 2>/dev/null || true
 }
-trap gpu_restore EXIT
+trap 'gpu_restore; unlock_install' EXIT
 trap 'stop_game 129' HUP
 trap 'stop_game 130' INT
 trap 'stop_game 143' TERM

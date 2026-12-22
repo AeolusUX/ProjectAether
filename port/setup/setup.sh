@@ -6,7 +6,7 @@ port=$1; cd "$port" || exit 1
 set -o pipefail
 export LC_ALL=C.UTF-8 port
 T=$port/tools; B=$port/build; export T B
-mkdir -p "$B/src" "$B/obj"
+mkdir -p "$B/src" "$B/obj" || exit 1
 status() { printf '%s\t%s\n' "$1" "$2" >"$B/status.tmp" && mv -f "$B/status.tmp" "$B/status"; }
 fail() { echo "FAILED: $1"; status failed "$1"; exit 1; }
 tool() { local t=$1; shift; "$T/lib/ld-linux-aarch64.so.1" --library-path "$T/lib" "$T/bin/$t" "$@"; }
@@ -54,14 +54,46 @@ fi
 say "game: $iso"
 [ $gnu_xargs = 1 ] || say "xargs has no -d: building with the shell's own job pool"
 
+# from here on the game in build/ is not a finished one: the version is written again at the very end
+rm -f "$B/version" && [ ! -e "$B/version" ] || fail "The build folder cannot be changed. Is the card read-only?"
 # the objects stay valid until the translation itself changes: an update of the port only links again
-code=$(cat setup/CODE_VERSION)
+code=$(cat setup/CODE_VERSION) || fail "The package is incomplete: setup/CODE_VERSION is missing."
 if [ "$(cat "$B/code-version" 2>/dev/null)" != "$code" ]; then
-  rm -rf "$B/src" "$B/obj" "$B/translated" "$B/compiled" "$B/image.bin"; mkdir -p "$B/src" "$B/obj"
-  echo "$code" >"$B/code-version"
+  rm -rf "$B/src" "$B/obj" "$B/translated" "$B/compiled" "$B/image.bin" "$B/image.size" && mkdir -p "$B/src" "$B/obj" &&
+    echo "$code" >"$B/code-version.tmp" && mv -f "$B/code-version.tmp" "$B/code-version" || fail "The build folder could not be prepared. Is the card full?"
 fi
 
 total_files=48
+# what translate.py makes (HOT_FILES, COLD_FILES there): the objects the link needs
+units=(stubs table module_info)
+for ((i = 0; i < 16; i++)); do printf -v u hot_%02d "$i"; units+=("$u"); done
+for ((i = 0; i < 32; i++)); do printf -v u cold_%02d "$i"; units+=("$u"); done
+# the image the translation made, with the size it had then (installs from before 2026-12-22 have no image.size)
+image_ok() {
+  local want
+  [ -s "$B/image.bin" ] || return 1
+  [ -f "$B/image.size" ] || return 0
+  read -r want <"$B/image.size" && [ "$(wc -c <"$B/image.bin" | tr -d ' ')" = "$want" ]
+}
+# a stage's marker is trusted only while what it made is still there; a later stage hangs on the earlier ones
+objects_ok() { local u; for u in "${units[@]}"; do [ -s "$B/obj/$u.o" ] || return 1; done; }
+sources_ok() {
+  local u need=0
+  for u in "${units[@]}"; do
+    [ -s "$B/obj/$u.o" ] && continue
+    [ -s "$B/src/$u.c" ] || return 1
+    need=1
+  done
+  [ $need = 0 ] || [ -s "$B/src/funcs.h" ]
+}
+if [ -f "$B/translated" ] && { ! image_ok || ! sources_ok; }; then
+  say "the translation's files are incomplete: translating again"
+  rm -f "$B/translated" "$B/compiled" || fail "The build folder cannot be changed. Is the card read-only?"
+fi
+if [ -f "$B/compiled" ] && { [ ! -f "$B/translated" ] || ! objects_ok; }; then
+  say "objects are missing: building them again"
+  rm -f "$B/compiled" || fail "The build folder cannot be changed. Is the card read-only?"
+fi
 jobs=3
 if [ "$game_id" = UCUS98737 ]; then jobs=2; fi
 if [ ! -f "$B/compiled" ]; then
@@ -72,8 +104,14 @@ if [ ! -f "$B/compiled" ]; then
     python3 -I setup/translate.py --elf "$B/${game_id}_EBOOT.BIN" --game-id "$game_id" --ghidra "setup/$game_id.recomp.json" \
       --nids setup/psp_nids.tsv --hot setup/hot-functions.txt --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" --jobs "$jobs" &
     follow "Translating the game" 3 30 $total_files cat "$B/translate.progress" || fail "Translating the game failed."
-    mv -f "$B/src/image.bin" "$B/image.bin"; rm -f "$B/${game_id}_EBOOT.BIN"
-    touch "$B/translated"; say "translated"
+    [ -s "$B/src/image.bin" ] || fail "Translating the game failed: its memory image is missing."
+    wc -c <"$B/src/image.bin" | tr -d ' ' >"$B/image.size.tmp" && mv -f "$B/image.size.tmp" "$B/image.size" &&
+      mv -f "$B/src/image.bin" "$B/image.bin" || fail "Could not save the game image. Is the card full?"
+    image_ok && sources_ok || fail "The translated game is incomplete."
+    rm -f "$B/${game_id}_EBOOT.BIN"
+    sync
+    : >"$B/translated" || fail "Could not save the translation's progress. Is the card full?"
+    say "translated"
   fi
   fast() { # everything but the busiest functions
     b=$(basename "$1" .c); [ -f "$B/obj/$b.o" ] && return
@@ -101,12 +139,20 @@ if [ ! -f "$B/compiled" ]; then
   fi
   follow "Building the game (2 of 2)" 35 97 16 count hot || fail "Building the game failed."
   say "optimised part built"
-  touch "$B/compiled"; rm -rf "$B/src" "$B/translate.progress"
+  objects_ok || fail "Building the game failed: objects are missing."
+  sync
+  : >"$B/compiled" || fail "Could not save the build's progress. Is the card full?"
+  rm -rf "$B/src" "$B/translate.progress"
 fi
 
 status 97 "Putting it together"
 (cd runtime && tool ld.bfd -o "$B/$port_id.tmp" $(sed "s#@GAME@#$B/obj/*.o#" link.rsp)) || fail "Putting the game together failed."
-chmod +x "$B/$port_id.tmp" && mv -f "$B/$port_id.tmp" "$B/$port_id" && cp VERSION "$B/version" || fail "The game could not be saved. Is the card full?"
+chmod +x "$B/$port_id.tmp" && mv -f "$B/$port_id.tmp" "$B/$port_id" || fail "The game could not be saved. Is the card full?"
+image_ok || fail "The game image is missing."
+# the version last, and only once the rest is on the card: play.sh starts the game only when it matches
+sync
+cp VERSION "$B/version.tmp" && cmp -s VERSION "$B/version.tmp" && mv -f "$B/version.tmp" "$B/version" ||
+  fail "The game could not be saved. Is the card full?"
 sync
 say "ready"
 status done "Ready"

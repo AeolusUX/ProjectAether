@@ -2,7 +2,8 @@
 # Makes the port folder (no game data in it): runs in an arm64 debian:trixie container, after docker/arm64-build/build.sh.
 #   /work/in, /work/out: as for build.sh   /work/repo: this repository   /work/upstream: gow-psp-recomp   /work/pkg: the result
 set -euo pipefail
-case ${1:-coo} in
+target=${1:-coo}
+case "$target" in
     coo) port_id=aethercoo; game_id=UCUS98653; title='Chains of Olympus'; releasedate=20080304T000000 ;;
     gos) port_id=aethergos; game_id=UCUS98737; title='Ghost of Sparta'; releasedate=20101102T000000 ;;
     *) echo "Usage: $0 [coo|gos]" >&2; exit 2 ;;
@@ -111,9 +112,9 @@ T
 
 # the cover: box art from /work/in/cover-coo.jpg (640x480, kept out of the repository: it is Sony's art),
 # else the Aether logo with the game's name
-if [ -f "/work/in/cover-$1.jpg" ]; then cp "/work/in/cover-$1.jpg" "$A/cover.jpg"; else cp "/work/repo/port/portmaster/cover-$1.jpg" "$A/cover.jpg"; fi
+if [ -f "/work/in/cover-$target.jpg" ]; then cp "/work/in/cover-$target.jpg" "$A/cover.jpg"; else cp "/work/repo/port/portmaster/cover-$target.jpg" "$A/cover.jpg"; fi
 # a real capture from the handheld, kept outside the repository: /work/in/screenshot-coo.jpg, 640x480; else the cover
-if [ -f "/work/in/screenshot-$1.jpg" ]; then cp "/work/in/screenshot-$1.jpg" "$A/screenshot.jpg"; else cp "$A/cover.jpg" "$A/screenshot.jpg"; fi
+if [ -f "/work/in/screenshot-$target.jpg" ]; then cp "/work/in/screenshot-$target.jpg" "$A/screenshot.jpg"; else cp "$A/cover.jpg" "$A/screenshot.jpg"; fi
 desc="God of War: $title, as a native ARM64 port with OpenGL ES. The first launch builds the game from your own ISO."
 inst="Put your own God of War: $title ISO or CHD (US version, $game_id) in ports/$port_id/gamedata. The first launch builds the game on the handheld, which takes a few minutes."
 cat >"$A/port.json" <<J
