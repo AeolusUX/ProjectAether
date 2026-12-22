@@ -19,3 +19,21 @@ The **Visual Effects** choice in the menu sets shadows, blur, glow, smoke and ra
 | `volume` | `0` to `100` | `100` | The game's volume |
 | `button_cross`, `button_circle`, `button_square`, `button_triangle`, `button_l`, `button_r`, `button_fast_forward` | `bottom`, `right`, `left`, `top`, `l1`, `r1`, `l2`, `r2`, `l3`, `r3` | PlayStation layout | Which button of the handheld does what |
 | `right_stick_roll` | `on`, `off` | `off` | Rolls when you push the right stick, as well as with L1 + R1 + left stick |
+
+## How the file is read
+
+- One setting per line, `name=value`. Spaces around the name and the value, upper or lower case and Windows line ends (CRLF) do not matter. A line starting with `#` is a comment.
+- On/off settings also take `1`/`0`, `yes`/`no` and `true`/`false`. `volume` takes a whole number from 0 to 100 and keeps the nearest step of 10.
+- A value that is none of these is left out: the setting keeps its default (or its earlier line), and `play.log` names the line. Before, an unknown on/off value turned the setting off, and a volume like `150` or `55x` was taken.
+- When a setting is in the file twice, the last line counts. The menu writes the value back into every line of that setting and leaves the other lines alone.
+
+## What goes over the file
+
+For tests, a variable in the environment goes over `settings.txt`: first `AETHER_<name>`, then the older `BIFROST_<name>`, then the file, then the default.
+
+| Variable | Values | What it does |
+|---|---|---|
+| `AETHER_OSD`, `BIFROST_OSD` | `1`/`0`, `on`/`off` | The frame rate display, whatever `show_fps` says. Another value is left out and logged |
+| `AETHER_LIFT`, `BIFROST_LIFT` | `gain,gamma` or `red,green,blue,gamma`, each above 0 and below 8 | How much the picture is brightened with the glow off. The launcher gives Ghost of Sparta its own unless one of them is set. Another value is left out and logged |
+
+The settings file, the texture pack and the game's identity are the launcher's: `play.sh` sets them for every start (`BIFROST_SETTINGS`, `AETHER_HD` and `BIFROST_HD`, `AETHER_GAME_ID`), so a variable left in the environment does not change them. The thread and timing switches it passes (`BIFROST_GE_THREAD`, `BIFROST_GL_THREAD`, `BIFROST_MULTITEX`, `BIFROST_PRESENT_THREAD`, `BIFROST_FLIP_VBLANKS`, `BIFROST_AUDIO_STRETCH`) are the tested set and are fixed there too.

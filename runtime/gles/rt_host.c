@@ -39,6 +39,7 @@ void rt_gpu_gles_prepare_window(void);
 #include "rt_host.h"
 #include "bifrost_menu.h"
 #include "rt_kernel.h"
+#include "rt_settings_parse.h"
 
 #define DISP_W 480
 #define DISP_H 272
@@ -631,7 +632,7 @@ static int confirm_quit(void) {
 
 /* --- settings ------------------------------------------------------------------------
  * BIFROST_SETTINGS: a text file of name=value lines, read at the start; the menu changes it.
- * BIFROST_OSD=1 or 0 decides about the frame rate display whatever the file says (tests). Without a
+ * AETHER_OSD (or BIFROST_OSD) =1 or 0 decides about the frame rate display whatever the file says (tests). Without a
  * settings file the game is as it was made: shadows on, the --controls buttons. */
 static int s_fps, s_shadows, s_blur, s_glow, s_smoke = 1, s_res, s_smooth, s_full, s_volume = 10, s_roll, s_hd, s_mist = 1, s_rain = -1;  /* rain: -1 until the settings or a preset decide */  /* the Low defaults */
 enum { NBTN = 7, B_FAST = 6 };  /* Cross to R of the game, and fast forward */
@@ -717,10 +718,19 @@ static void apply_settings(void) {
     {   /* with the glow off, the picture is brightened about as much as the glow would have (BIFROST_LIFT=gain,gamma or red,green,blue,gamma; the launcher gives Ghost of Sparta its greener one) */
         extern volatile float bifrost_lift[4];
         float v[4] = { 1.5f, 1.5f, 1.5f, 0.94f };  /* fitted to pictures of the same scenes with the full glow */
-        const char *e = getenv("BIFROST_LIFT");
-        if (e) { float a[4]; int n = sscanf(e, "%f,%f,%f,%f", &a[0], &a[1], &a[2], &a[3]);
-            if (n == 2) { v[0] = v[1] = v[2] = a[0]; v[3] = a[1]; }
-            else if (n == 4) for (int i = 0; i < 4; i++) v[i] = a[i]; }
+        const char *from = NULL, *e = st_env("LIFT", &from);  /* AETHER_LIFT, else BIFROST_LIFT */
+        if (e) {
+            float a[4];
+            char end = 0;
+            int n = sscanf(e, "%f,%f,%f,%f%c", &a[0], &a[1], &a[2], &a[3], &end), ok = n == 4;
+            if (!ok) { n = sscanf(e, "%f,%f%c", &a[0], &a[1], &end); ok = n == 2; if (ok) { a[3] = a[1]; a[1] = a[2] = a[0]; } }
+            for (int i = 0; ok && i < 4; i++) ok = isfinite(a[i]) && a[i] > 0.0f && a[i] < 8.0f;
+            if (ok) for (int i = 0; i < 4; i++) v[i] = a[i];
+            else {
+                static int said;
+                if (!said++) fprintf(stderr, "[host] %s=%s: not gain,gamma or red,green,blue,gamma (each above 0 and below 8), left out\n", from, e);
+            }
+        }
         for (int i = 0; i < 4; i++) bifrost_lift[i] = s_glow ? 1.0f : v[i];
     }
     bifrost_glow_light = s_glow == 1;
@@ -734,29 +744,21 @@ static void apply_settings(void) {
     g_o.no_stick_evade = !s_roll;
     for (int i = 0; g_btn_set && i < B_FAST; i++) { g_bind[4 + i].np = 1; g_bind[4 + i].p[0] = g_btn_pad[s_btn[i]]; }
 }
-/* which setting a line of the file is, its value in *v; -1: none */
+/* which setting a line of the file is, its value in *v (-1: not one of its values); -1: none (rt_settings_parse.h) */
 static int setting_line(const char *line, int *v) {
-    char s[128];
-    int n = 0;
-    for (; *line && n < 127; line++) if (!strchr(" \t\r\n", *line)) s[n++] = (char)SDL_tolower((unsigned char)*line);
-    s[n] = 0;
-    char *eq = strchr(s, '=');
-    if (s[0] == '#' || !eq) return -1;
-    *eq++ = 0;
+    char key[64], val[64];
+    if (!st_split(line, key, sizeof(key), val, sizeof(val))) return -1;
     for (int i = 0; i < NSET; i++) {
-        if (strcmp(s, k_settings[i].name)) continue;
-        *v = -1;
-        for (int k = 0; k < k_settings[i].nopt; k++) if (!strcmp(eq, k_settings[i].opt[k])) *v = k;
-        if (k_settings[i].opt == o_onoff && *v < 0) *v = !strcmp(eq, "1") || !strcmp(eq, "yes") || !strcmp(eq, "true");
-        if (k_settings[i].opt == o_glow && *v < 0 && (!strcmp(eq, "on") || !strcmp(eq, "lighter"))) *v = 1;  /* "on" from before there were three */
-        if (k_settings[i].opt == o_volume && *v < 0 && *eq >= '0' && *eq <= '9') { *v = (atoi(eq) + 5) / 10; if (*v > 10) *v = 10; }
+        if (strcmp(key, k_settings[i].name)) continue;
+        const char *const *o = k_settings[i].opt;
+        *v = st_value(o == o_onoff ? ST_ONOFF : o == o_glow ? ST_GLOW : o == o_volume ? ST_VOLUME : ST_PLAIN, o, k_settings[i].nopt, val);
         return i;
     }
     return -1;
 }
 static void load_settings(void) {
     static const int more[6] = { SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_LT, PAD_RT, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK };
-    const char *path = getenv("BIFROST_SETTINGS"), *osd = getenv("BIFROST_OSD");
+    const char *path = getenv("BIFROST_SETTINGS"), *osd_from = NULL, *osd = st_env("OSD", &osd_from);
     FILE *f = path ? fopen(path, "r") : NULL;
     for (int i = 0; i < 4; i++) g_btn_pad[i] = g_bind[4 + i].np ? g_bind[4 + i].p[0] : SDL_GAMEPAD_BUTTON_SOUTH + i;
     for (int i = 0; i < 6; i++) g_btn_pad[4 + i] = more[i];
@@ -765,10 +767,19 @@ static void load_settings(void) {
     if (path) { s_shadows = 0; s_smoke = 1; }
     if (f) {
         char line[512];
-        int v, i;
+        int v, i, rest = 0, n = 0;
         while (fgets(line, sizeof(line), f)) {
+            const int whole = strchr(line, '\n') || feof(f), part = rest;
+            rest = !whole;  /* the rest of a line too long for one read: no setting */
+            n += !part;
+            if (part) continue;
+            if (!whole) { fprintf(stderr, "[host] settings: line %d is too long: left out\n", n); continue; }
             if ((i = setting_line(line, &v)) < 0) continue;
-            if (v < 0) { fprintf(stderr, "[host] settings: %s has an unknown value\n", k_settings[i].name); continue; }
+            if (v < 0) {
+                fprintf(stderr, "[host] settings: line %d, %s: not one of its values, it stays %s\n", n, k_settings[i].name,
+                        *k_settings[i].value >= 0 ? k_settings[i].opt[*k_settings[i].value] : "as the effects have it");
+                continue;
+            }
             *k_settings[i].value = v;
             if (i >= NMAIN) g_btn_set = 1;
         }
@@ -776,7 +787,11 @@ static void load_settings(void) {
     }
     /* no rain line (settings from before it, or none): the rain goes with the effects, out with Low */
     if (s_rain < 0) s_rain = !(path && !s_shadows && !s_blur && !s_glow && s_smoke);
-    if (osd && *osd) s_fps = atoi(osd) > 0;
+    if (osd) {  /* AETHER_OSD, else BIFROST_OSD: over the file */
+        const int on = st_env_onoff(osd);
+        if (on >= 0) s_fps = on;
+        else fprintf(stderr, "[host] %s=%s: not on/off or 1/0, left out\n", osd_from, osd);
+    }
     apply_settings();
 }
 /* writes the settings in `changed` (a bit each) into the file; its other lines stay as they are */
@@ -788,9 +803,11 @@ static void save_settings(unsigned changed) {
     FILE *in = fopen(path, "r"), *out = fopen(tmp, "w");
     if (!out) { if (in) fclose(in); fprintf(stderr, "[host] the settings could not be saved\n"); return; }
     unsigned left = changed;
-    int v, i, ended = 1;
+    int v, i, ended = 1, part = 0;
     while (in && fgets(line, sizeof(line), in)) {
-        if ((i = setting_line(line, &v)) >= 0 && (changed >> i & 1)) {
+        const int first = !part;  /* a line too long for one read is copied as it is, in pieces */
+        part = !strchr(line, '\n') && !feof(in);
+        if (first && !part && (i = setting_line(line, &v)) >= 0 && (changed >> i & 1)) {
             fprintf(out, "%s=%s\n", k_settings[i].name, k_settings[i].opt[*k_settings[i].value]);
             left &= ~(1u << i);
             ended = 1;

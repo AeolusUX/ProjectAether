@@ -135,7 +135,10 @@ void stretch_get(int16_t *out, uint32_t n) {
                 }
             }
         } else {
-            for (uint32_t i = 0; i < k; i++) memcpy(out + i * 2, fr(g_start + g_at + i), 4);
+            /* the piece as it is: one copy, or two where it crosses the end of the ring */
+            const uint32_t at = (uint32_t)(g_start + g_at) & (RING - 1), a = k < RING - at ? k : RING - at;
+            memcpy(out, g_in + at * 2, a * 4);
+            if (k > a) memcpy(out + a * 2, g_in, (k - a) * 4);
         }
         out += k * 2; n -= k; g_at += k;
     }

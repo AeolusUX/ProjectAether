@@ -133,6 +133,10 @@ run_setup "$P"; check "a build from before this check (no disc record) is transl
 t_begin "launcher-disc-check"
 check "play.sh runs the setup when the disc record differs" grep -q 'disc_stamp "\$iso")" != "\$(cat build/disc' "$REPO/port/launcher/play.sh"
 
+t_begin "launcher-owned"
+check "play.sh gives the game its texture pack as AETHER_HD too (read first)" grep -q 'AETHER_HD=\$hd BIFROST_HD=\$hd' "$REPO/port/launcher/play.sh"
+check "play.sh leaves an AETHER_LIFT of the player's alone" grep -q 'z "\${AETHER_LIFT:-}" ] && export BIFROST_LIFT' "$REPO/port/launcher/play.sh"
+
 t_begin "package-target"
 check "package.sh uses no positional \$1 after the target is set" bash -c "! sed -n '7,\$p' '$REPO/port/package.sh' | grep -q '\\\$1'"
 check "package.sh: no argument means coo" bash -c "sed -n '5,6p' '$REPO/port/package.sh' | grep -q 'target=\${1:-coo}'"

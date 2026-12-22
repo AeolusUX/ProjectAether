@@ -16,6 +16,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$repo:/mnt:ro" -w /mnt koalaman/shellchec
 # the converter of the audited revision (0e5d6a8), for the before/after figures and the old-list upgrade
 base=$(mktemp -d); trap 'rm -rf "$base"' EXIT
 if git show 0e5d6a8:tools/hdpack/hdpack.c >"$base/hdpack.c" 2>/dev/null; then cp tools/hdpack/stb_image.h "$base/"; else rm -f "$base/hdpack.c"; fi
+git show 0e5d6a8:runtime/gles/rt_stretch.c >"$base/rt_stretch.c" 2>/dev/null || rm -f "$base/rt_stretch.c"
 baserepo=$(cd "$base" && (pwd -W 2>/dev/null || pwd))
 # the gow-psp-recomp checkout the package is built with (its source and Ghidra export only), for the Vortex fix
 up=${UPSTREAM:-../gow-psp-recomp}; upm=()

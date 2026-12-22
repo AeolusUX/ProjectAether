@@ -1,6 +1,6 @@
 #!/bin/bash
 # Sets the game up if it is new or the port was updated, then plays it. Select+Start quits.
-# BIFROST_TEST_ARGS: more game arguments, for tests. BIFROST_OSD=1 or 0: the frame rate display, whatever settings.txt says.
+# BIFROST_TEST_ARGS: more game arguments, for tests. AETHER_OSD (or BIFROST_OSD) =1 or 0: the frame rate display, whatever settings.txt says.
 cd "$(dirname "$0")" || exit 1
 port=$PWD
 source setup/game.sh || exit 1
@@ -54,7 +54,7 @@ controls=setup/controls.txt
 [ "$CFW_NAME" = knulli ] && [ ! -e /var/run/ports_xbox_layout.flag ] && [ -f setup/controls-knulli.txt ] && controls=setup/controls-knulli.txt
 [ -f controls.txt ] && controls=controls.txt
 # with the glow off the picture is brightened; Ghost of Sparta gets a slightly greener lift, to match the colour its full glow gives
-[ "$game_id" = UCUS98737 ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"
+[ "$game_id" = UCUS98737 ] && [ -z "${AETHER_LIFT:-}" ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"
 if [ -f test-switches.txt ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "${line%$'\r'}" in
@@ -160,8 +160,12 @@ if grep -qax 'rockchip,rk3326-r36s-linux' <(tr '\0' '\n' </proc/device-tree/comp
   fi
 fi
 [ -z "$stop_status" ] || exit "$stop_status"
+# The launcher's own: the tested threads and timing, the settings file, the texture pack it chose (AETHER_HD too,
+# which the game reads first, so that one left in the environment cannot point it elsewhere) and the game's
+# identity above. The player's choices are in settings.txt; AETHER_OSD or BIFROST_OSD and AETHER_LIFT or
+# BIFROST_LIFT from the environment go over it (docs/settings.md).
 BIFROST_GE_THREAD=1 BIFROST_GL_THREAD=1 BIFROST_MULTITEX=1 BIFROST_PRESENT_THREAD=1 BIFROST_FLIP_VBLANKS=auto \
-BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 BIFROST_HD=$hd "./build/$port_id" --disc "$iso" --image build/image.bin --ms0 save \
+BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 AETHER_HD=$hd BIFROST_HD=$hd "./build/$port_id" --disc "$iso" --image build/image.bin --ms0 save \
   --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls "$controls" $BIFROST_TEST_ARGS 9>&- >>play.log 2>&1 &
 game_pid=$!
 if [ -n "$stop_status" ]; then stop_game "$stop_status"; fi
