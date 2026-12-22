@@ -63,6 +63,25 @@ if [ "$(cat "$B/code-version" 2>/dev/null)" != "$code" ]; then
     echo "$code" >"$B/code-version.tmp" && mv -f "$B/code-version.tmp" "$B/code-version" || fail "The build folder could not be prepared. Is the card full?"
 fi
 
+# another disc than the one the translation was made from: everything from the translation on is made again
+stamp=$(disc_stamp "$iso") || fail "The ISO could not be read. Is it damaged?"
+# (a disc file only copied or touched holds the same program: then the translation is kept)
+program_sha() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+if [ -f "$B/disc" ] && [ "$(cat "$B/disc" 2>/dev/null)" != "$stamp" ] && [ -s "$B/executable" ] && [ -f "$B/translated" ]; then
+  status 1 "Checking your game"
+  read -r _ was _ <"$B/executable"
+  if tool gow_disc --disc "$iso" --decrypt-eboot "$B/check_EBOOT.BIN" >/dev/null && [ "$(program_sha "$B/check_EBOOT.BIN")" = "$was" ]; then
+    say "the disc file changed but holds the same program: keeping the translation"
+    printf '%s\n' "$stamp" >"$B/disc.tmp" && mv -f "$B/disc.tmp" "$B/disc" || fail "The build folder cannot be changed. Is the card read-only?"
+  fi
+  rm -f "$B/check_EBOOT.BIN"
+fi
+if [ -f "$B/disc" ] && [ "$(cat "$B/disc" 2>/dev/null)" != "$stamp" ]; then
+  say "another disc than last time: translating again"
+  rm -rf "$B/src" "$B/obj" "$B/translated" "$B/compiled" "$B/image.bin" "$B/image.size" "$B/executable" && mkdir -p "$B/src" "$B/obj" ||
+    fail "The build folder cannot be changed. Is the card read-only?"
+fi
+
 total_files=48
 # what translate.py makes (HOT_FILES, COLD_FILES there): the objects the link needs
 units=(stubs table module_info)
@@ -86,7 +105,7 @@ sources_ok() {
   done
   [ $need = 0 ] || [ -s "$B/src/funcs.h" ]
 }
-if [ -f "$B/translated" ] && { ! image_ok || ! sources_ok; }; then
+if [ -f "$B/translated" ] && { ! image_ok || ! sources_ok || [ ! -f "$B/disc" ]; }; then
   say "the translation's files are incomplete: translating again"
   rm -f "$B/translated" "$B/compiled" || fail "The build folder cannot be changed. Is the card read-only?"
 fi
@@ -102,8 +121,12 @@ if [ ! -f "$B/compiled" ]; then
     tool gow_disc --disc "$iso" --decrypt-eboot "$B/${game_id}_EBOOT.BIN" || fail "The ISO could not be read. Is it damaged?"
     : >"$B/translate.progress"
     python3 -I setup/translate.py --elf "$B/${game_id}_EBOOT.BIN" --game-id "$game_id" --ghidra "setup/$game_id.recomp.json" \
-      --nids setup/psp_nids.tsv --hot setup/hot-functions.txt --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" --jobs "$jobs" &
+      --nids setup/psp_nids.tsv --hot setup/hot-functions.txt --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" --jobs "$jobs" \
+      --executables setup/executables.txt &
     follow "Translating the game" 3 30 $total_files cat "$B/translate.progress" || fail "Translating the game failed."
+    [ -s "$B/src/executable.txt" ] && say "program: $(head -n 1 "$B/src/executable.txt")" &&
+      mv -f "$B/src/executable.txt" "$B/executable" || fail "Translating the game failed: its program could not be identified."
+    printf '%s\n' "$stamp" >"$B/disc.tmp" && mv -f "$B/disc.tmp" "$B/disc" || fail "Could not save the translation's progress. Is the card full?"
     [ -s "$B/src/image.bin" ] || fail "Translating the game failed: its memory image is missing."
     wc -c <"$B/src/image.bin" | tr -d ' ' >"$B/image.size.tmp" && mv -f "$B/image.size.tmp" "$B/image.size" &&
       mv -f "$B/src/image.bin" "$B/image.bin" || fail "Could not save the game image. Is the card full?"

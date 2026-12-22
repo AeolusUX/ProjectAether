@@ -6,9 +6,16 @@ without the test selections and reports. The functions listed in --hot go to hot
 full optimisation), the rest to cold_NN.c (compiled with tcc).
 
 translate.py --elf EBOOT.BIN --ghidra X.recomp.json --nids nids.tsv --hot hot.txt --recomp DIR --out DIR [--progress FILE]
+             [--executables executables.txt]
+
+A runtime hook in KNOWN_ONLY (one that writes the game's memory where it expects a given object) goes into the
+translation only for a program whose SHA-256 is listed for this game in --executables; any other program of the
+same game is translated without it, as the game's own code. The SHA-256 and which hooks went in are written to
+OUT/executable.txt.
 """
 import argparse
 import gc
+import hashlib
 import json
 import os
 import sys
@@ -18,6 +25,7 @@ ap = argparse.ArgumentParser()
 for a in ("elf", "ghidra", "nids", "hot", "recomp", "out"):
     ap.add_argument("--" + a, required=True)
 ap.add_argument("--progress")
+ap.add_argument("--executables")
 ap.add_argument("--game-id", choices=("UCUS98653", "UCUS98737"), default="UCUS98653")
 ap.add_argument("--base", default="0x08804000")
 ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
@@ -49,7 +57,10 @@ emitc.simple = simple
 base = int(args.base, 16)
 out = Path(args.out)
 out.mkdir(parents=True, exist_ok=True)
-mod = PspModule.parse(Path(args.elf).read_bytes())
+elf_bytes = Path(args.elf).read_bytes()
+elf_sha256 = hashlib.sha256(elf_bytes).hexdigest()
+mod = PspModule.parse(elf_bytes)
+del elf_bytes
 mod.load(base)
 g = json.loads(Path(args.ghidra).read_text(encoding="utf-8"))
 delta = base - int(g["image_base"], 16)
@@ -68,6 +79,35 @@ ranges = {int(f["addr"], 16) + delta: f for f in g["functions"]}
 rt_cfg = json.loads((Path(args.recomp) / "runtime_funcs.json").read_text(encoding="utf-8"))
 game_id = args.game_id
 runtime_funcs = {int(a, 16): call for a, call in rt_cfg[game_id].items()}
+# hooks that read and write the game's objects at fixed places: only for a program they were checked against
+KNOWN_ONLY = ("rt_gos_advance_controller(",)
+
+
+def known_executables(path):
+    """GAME_ID -> the SHA-256 digests listed for it (lines "GAME_ID SHA256 description", # comments)."""
+    known = {}
+    if not path:
+        return known
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        f = line.split("#", 1)[0].split()
+        if not f:
+            continue
+        if len(f) < 2 or len(f[1]) != 64 or any(ch not in "0123456789abcdef" for ch in f[1]):
+            sys.exit(f"{path}:{n}: expected GAME_ID and a SHA-256 in lowercase hex")
+        known.setdefault(f[0], set()).add(f[1])
+    return known
+
+
+known = elf_sha256 in known_executables(args.executables).get(game_id, set())
+left_out = sorted(a for a, call in runtime_funcs.items() if not known and call.startswith(KNOWN_ONLY))
+for a in left_out:
+    print(f"translate: this {game_id} program ({elf_sha256}) is not one the hook at 0x{a:08X} was checked against: "
+          f"translating the game's own function instead of {runtime_funcs[a]}", file=sys.stderr)
+    del runtime_funcs[a]
+(out / "executable.txt").write_text(
+    f"{game_id} {elf_sha256} {'known' if known else 'unknown'}\n"
+    + "".join(f"hook 0x{a:08X} {call}\n" for a, call in sorted(runtime_funcs.items()))
+    + "".join(f"left-out 0x{a:08X}\n" for a in left_out), encoding="utf-8")
 missing_hooks = runtime_funcs.keys() - ranges.keys()
 if missing_hooks:
     sys.exit("Missing runtime hook addresses: " + ", ".join(f"0x{a:08X}" for a in sorted(missing_hooks)))

@@ -29,6 +29,10 @@ find_disc() (
   return 1
 )
 
+# what the game in build/ was translated from: the disc file's name, size and time. A different disc (another
+# dump, another revision of the game) is translated again, because the translation and its hooks depend on it.
+disc_stamp() { local s; s=$(stat -L -c '%s %Y' -- "$1" 2>/dev/null) && printf '%s %s\n' "${1##*/}" "$s"; }
+
 # One launch at a time for this installation: the move of an old install, the setup, the texture conversion and
 # the game. The lock is held on fd 8 by the launcher and the programs it starts, so a setup that is still stopping
 # keeps it too. Without flock (some BusyBox systems) a folder made with mkdir, holding the launcher's pid.

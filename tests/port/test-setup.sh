@@ -23,7 +23,8 @@ shift 2; t=${1##*/}; shift
 echo "$t" >>"$FAKE_LOG"
 [ "${FAKE_FAIL:-}" = "$t" ] && exit 1
 if [ "$t" = gow_disc ]; then
-  case "$*" in *--id*) cat setup/game-id ;; *--decrypt-eboot*) echo eboot >"${@: -1}" ;; esac
+  # the "program" on a stand-in disc is the disc file's content
+  case "$*" in *--id*) cat setup/game-id ;; *--decrypt-eboot*) cat "$2" >"${@: -1}" ;; esac
   exit 0
 fi
 out=; for ((i = 1; i <= $#; i++)); do [ "${!i}" = -o ] && { j=$((i + 1)); out=${!j}; }; done
@@ -31,8 +32,9 @@ out=; for ((i = 1; i <= $#; i++)); do [ "${!i}" = -o ] && { j=$((i + 1)); out=${
 SH
   chmod +x "$d/tools/lib/ld-linux-aarch64.so.1"
   cat >"$d/setup/translate.py" <<'PY'
-import os, sys, time
+import hashlib, os, sys, time
 a = sys.argv; out = a[a.index("--out") + 1]; prog = a[a.index("--progress") + 1]
+assert a[a.index("--executables") + 1] == "setup/executables.txt"
 os.makedirs(out, exist_ok=True)
 open(os.environ["FAKE_LOG"], "a").write("translate\n")
 def put(n, s):
@@ -44,7 +46,10 @@ for i, n in enumerate(names):
     open(prog, "a").write(n + "\n")
     if i == 20 and os.environ.get("FAKE_TRANSLATE_SLEEP"): time.sleep(float(os.environ["FAKE_TRANSLATE_SLEEP"]))
 open(os.path.join(out, "image.bin"), "wb").write(b"\1" * 4096)
+sha = hashlib.sha256(open(a[a.index("--elf") + 1], "rb").read()).hexdigest()
+put("executable.txt", f"UCUS98653 {sha} unknown\n")
 PY
+  : >"$d/setup/executables.txt"
 }
 run_setup() { (cd "$1" && FAKE_LOG=$1/tools.log bash setup/setup.sh "$1" >"$1/setup.log" 2>&1); }
 count() { grep -cx "$2" "$1/tools.log" 2>/dev/null || true; }
@@ -106,6 +111,27 @@ P=$W/link; make_setup_package "$P"; run_setup "$P"
 check "a failed link fails" test $? = 1
 check "and the old version is withdrawn, so the launcher will not start a half-made game" test ! -e "$P/build/version"
 check "next launch recovers" eval 'run_setup "$P" && ready "$P"'
+
+t_begin "disc-identity"
+P=$W/disc; make_setup_package "$P"; run_setup "$P"
+check "the program's identity is kept with the build" bash -c "read -r g h _ <'$P/build/executable' && test \$g = UCUS98653 -a \$h = \$(sha256sum <'$P/gamedata/game.iso' | cut -c1-64)"
+check "and the disc it came from" grep -q "^game.iso 2048 " "$P/build/disc"
+check "the program file is not left on the card" bash -c "! ls '$P/build/' | grep -q EBOOT"
+touch -d '2001-01-01' "$P/gamedata/game.iso"; : >"$P/tools.log"
+run_setup "$P"; check "a disc file only touched (same program) succeeds" test $? = 0
+check "without translating again" test "$(count "$P" translate)" = 0 -a "$(count "$P" tcc)" = 0
+check "its new time is recorded" grep -qx "game.iso 2048 $(stat -c %Y "$P/gamedata/game.iso")" "$P/build/disc"
+check "and the check's copy of the program removed" test ! -e "$P/build/check_EBOOT.BIN"
+head -c 2048 /dev/urandom >"$P/gamedata/game.iso"; : >"$P/tools.log"
+run_setup "$P"; check "another program on the disc succeeds" test $? = 0
+check "and is translated and compiled again" test "$(count "$P" translate)" = 1 -a "$(count "$P" tcc)" -ge 32
+check "with its own identity" bash -c "read -r _ h _ <'$P/build/executable' && test \$h = \$(sha256sum <'$P/gamedata/game.iso' | cut -c1-64)"
+check "ready" ready "$P"
+rm "$P/build/disc"; : >"$P/tools.log"
+run_setup "$P"; check "a build from before this check (no disc record) is translated again" test $? = 0 -a "$(count "$P" translate)" = 1
+
+t_begin "launcher-disc-check"
+check "play.sh runs the setup when the disc record differs" grep -q 'disc_stamp "\$iso")" != "\$(cat build/disc' "$REPO/port/launcher/play.sh"
 
 t_begin "package-target"
 check "package.sh uses no positional \$1 after the target is set" bash -c "! sed -n '7,\$p' '$REPO/port/package.sh' | grep -q '\\\$1'"

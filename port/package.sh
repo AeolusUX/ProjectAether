@@ -33,7 +33,7 @@ cp /work/repo/port/launcher/play.sh /work/repo/port/ui/RussoOne-Regular.ttf $A/
 if [ "$port_id" = aethercoo ]; then cp /work/repo/port/ui/logo.png "$A/"; fi
 cp /work/repo/port/launcher/{settings-default,controls,controls-knulli}.txt $A/setup/
 cp /work/repo/runtime/gles/roboto-LICENSE.txt $A/licenses/Roboto-Apache-2.0.txt
-cp /work/repo/port/setup/{setup.sh,translate.py,game.sh} $A/setup/
+cp /work/repo/port/setup/{setup.sh,translate.py,game.sh,executables.txt} $A/setup/
 cp /work/repo/port/setup/include/*.h $A/setup/include/
 cp /work/upstream/recomp/{allegrex,emitc,pspelf}.py /work/upstream/recomp/runtime_funcs.json $A/setup/recomp/
 printf '%s\n' "$game_id" >"$A/setup/game-id"
@@ -70,8 +70,14 @@ cp -L /lib/ld-linux-aarch64.so.1 $A/tools/lib/
 cp /work/out/rt/{rt_host,rt_gpu_gles,gl_proxy,bifrost_timeline,bifrost_prof,rt_audio-r36s,rt_stretch,rt_hle-r36s,rt_gesoft-r36s,rt_thread-r36s,rt_ge,rt_vfpu,rt_sas,rt_mpeg-r36s,rt_frames-r36s,bifrost_runinfo}.o $A/runtime/
 cp $R/ge-rebuild.CeQYHJ/bundle/lib/*.a $A/runtime/
 if [ "$port_id" = aethergos ]; then
-    # Pair upstream's Vortex fix with the function map from the same checkout.
-    aarch64-linux-gnu-gcc-14 -O2 -ffp-contract=off -include /work/repo/runtime/gles/glibc-compat.h -c /work/upstream/runtime/rt_gamefix.c -o "$A/runtime/rt_gamefix.o"
+    # The Vortex fix: this repository's copy of upstream's rt_gamefix.c, with its guest-memory checks. It hooks
+    # FUN_00261854 of the GoS program, so the upstream checkout must still be the one it was made from: the same
+    # rt_gamefix.c, the hook at the same address, and the same function there (its fingerprint from upstream's
+    # Ghidra export). A different checkout stops the package here, to be looked at, instead of shipping a hook
+    # for a function that moved.
+    bash /work/repo/port/gamefix-pin.sh /work/upstream || exit 1
+    aarch64-linux-gnu-gcc-14 -O2 -ffp-contract=off -include /work/repo/runtime/gles/glibc-compat.h -I /work/upstream/runtime \
+        -c /work/repo/runtime/gamefix/rt_gamefix.c -o "$A/runtime/rt_gamefix.o"
 fi
 cp $O/{crt1,crti,crtn}.o $O/libc_nonshared.a $G/{crtbegin.o,crtend.o,libgcc.a} $A/runtime/
 cp -L $O/{libc.so.6,libm.so.6,libpthread.so.0,libdl.so.2} $A/runtime/
@@ -181,7 +187,7 @@ Source and issues: https://github.com/AeolusUX/ProjectAether
 | Hold R2 | Fast forward |
 | Select + Start | Close the game (hold for a second during a load) |
 M
-cat $A/setup/{translate.py,hot-functions.txt,game-id,"$game_id".recomp.json,recomp/*,include/*,include-gcc/*,include-tcc/*} $A/tools/bin/{cc1,tcc} | sha256sum | cut -c1-16 >$A/setup/CODE_VERSION
+cat $A/setup/{translate.py,executables.txt,hot-functions.txt,game-id,"$game_id".recomp.json,recomp/*,include/*,include-gcc/*,include-tcc/*} $A/tools/bin/{cc1,tcc} | sha256sum | cut -c1-16 >$A/setup/CODE_VERSION
 (cd $A && find . -type f ! -name VERSION | sort | xargs sha256sum | sha256sum | cut -c1-16 >/tmp/v && mv /tmp/v VERSION)
 chmod +x "/work/pkg/$launcher" $A/*.sh $A/setup/*.sh $A/setup-ui $A/hdpack $A/tools/bin/* $A/tools/lib/ld-linux-aarch64.so.1
 du -sh $A $A/*

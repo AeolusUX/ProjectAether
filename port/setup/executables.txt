@@ -1,0 +1,7 @@
+# The game programs this port's game-specific hooks were checked against: GAME_ID, then the SHA-256 of the
+# decrypted EBOOT.BIN exactly as setup.sh gets it (gow_disc --decrypt-eboot), then where it was measured.
+# translate.py puts a hook marked "needs a known program" in runtime_funcs (rt_gos_advance_controller) into the
+# translation only for a program listed here; any other program of the same game is translated without it.
+# Add a line only for a program measured from a real disc; never a guess.
+UCUS98737 d22f47753ad3db0dab8e263c2e11b6448f6b9f7a7e2a54e49b359d1d6e26792a God of War: Ghost of Sparta (USA) (En,Fr,Es), measured 2026-12-22 from the maintainer's disc image
+UCUS98653 2d7a3071c326142a4252a4ded41f816ff85aaa3c30d1e8a03ddd07ca2e73dc80 God of War: Chains of Olympus (USA), measured 2026-12-22 from the maintainer's disc image (no hook needs it)

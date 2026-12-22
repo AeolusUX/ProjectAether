@@ -10,7 +10,16 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
    Pass `coo` for Chains of Olympus (the default) or `gos` for Ghost of Sparta.
    The port folder follows PortMaster's layout: it holds `port.json`, `gameinfo.xml`, `README.md`, `cover.jpg` and `screenshot.jpg`. For a cover with the box art, put a 640x480 `/work/in/cover-coo.jpg` (or `-gos`) there; without one it is the Aether logo. For the screenshot, put a 640x480 capture from the handheld at `/work/in/screenshot-coo.jpg` (or `-gos`); without one the cover is used. Keep captures out of this repository.
    Use a fresh destination for the selected game. The output directory can contain the other game.
-   The Ghost of Sparta build needs upstream's US disc function map and the Vortex fix in `runtime/rt_gamefix.c` from the same checkout.
+   The Ghost of Sparta build needs upstream's US disc function map from the same checkout. The Vortex fix is this repository's `runtime/gamefix/rt_gamefix.c`, a copy of upstream's that checks every guest address before it writes; `port/gamefix-pin.sh` stops the package when the upstream checkout is not the one that copy was made from (see below).
+
+## The Vortex fix and the known programs
+
+*Ghost of Sparta*'s Vortex needs the runtime's own version of one game function (`rt_gos_advance_controller`, upstream issues #51 to #66). It reads and writes the game's objects at fixed places, so it is only right for the program it was checked against:
+
+- `port/setup/executables.txt` lists the programs by game ID and the SHA-256 of the decrypted `EBOOT.BIN`, as `gow_disc --decrypt-eboot` writes it. `translate.py` puts the hook in only for a program listed there; another program of the same game is translated with the game's own function, and `setup.log` says so (`program: UCUS98737 <sha256> known` or `unknown`). Add a line only for a program measured from a real disc.
+- The hook still checks the controller, the stack, the timeline, its vtable entry, the adjusted pointer and the called function before it writes anything. A state outside the game's memory stops the game with a runtime fault instead (`tests/c/run-gamefix.sh`).
+- `port/gamefix-pin.sh <upstream>` checks that upstream's `runtime/rt_gamefix.c` is still the file the copy was made from (gow-psp-recomp 0eef207), that `recomp/runtime_funcs.json` still hooks 0x08A65854 with it, and that Ghidra's fingerprint of FUN_00261854 is unchanged. When upstream changes the file, carry the change over to `runtime/gamefix/rt_gamefix.c`, then update the hash in the script.
+- The build records which program and which disc it was made from (`build/executable`, `build/disc`). A different disc file is checked on the next launch: the same program keeps the translation, another program is translated again. `executables.txt` counts in `CODE_VERSION`, so a change to the list translates again too.
 
 `port/ui/make-logo.ps1` draws the first-launch logo with a game's name under it.
 
@@ -33,6 +42,8 @@ In *Ghost of Sparta*, a line `BIFROST_MIST_SWITCH=1` in that file adds test choi
 | Folder | Contents |
 |---|---|
 | `port/` | The installable port: first-launch setup, its screen, the launcher and the packaging script |
+| `runtime/gamefix/` | The Vortex fix for *Ghost of Sparta*, compiled with upstream's runtime headers |
+| `tests/` | The regression tests: `bash tests/run-host-tests.sh` (Docker; uses only made-up fixtures) |
 | `runtime/gles/` | The OpenGL ES renderer and the modified runtime |
 | `tools/hdpack/` | The texture pack converter, for the handheld and for a PC |
 | `docker/arm64-build/` | The ARM64 build for a PC |

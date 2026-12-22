@@ -33,6 +33,7 @@ clean; run as_t "${env_t[@]}" PATH="/bb:$PATH" bash "$REPO/tests/port/test-migra
 run as_t env REPO="$REPO" bash "$REPO/tests/port/test-setup.sh"
 run as_t env REPO="$REPO" PATH="/bb:$PATH" bash "$REPO/tests/port/test-setup.sh"
 run as_t env REPO="$REPO" bash "$REPO/tests/port/test-abi.sh"
+run as_t env REPO="$REPO" bash "$REPO/tests/port/test-gamefix-pin.sh"
 hd_env=(env REPO="$REPO")
 [ $mounts = 1 ] && hd_env+=(SMALL_DIR=/x/hd)
 [ -f /baseline/hdpack.c ] && hd_env+=(BASELINE_SRC=/baseline/hdpack.c)   # the audited revision's, for before/after

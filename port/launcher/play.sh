@@ -79,7 +79,8 @@ stop_setup() {
   kill "$guard" 2>/dev/null; wait "$guard" 2>/dev/null
 }
 iso=$(find_disc)
-if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! cmp -s VERSION build/version; then
+if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! cmp -s VERSION build/version ||
+  [ "$(disc_stamp "$iso")" != "$(cat build/disc 2>/dev/null)" ]; then
   rm -f build/status
   setsid bash setup/setup.sh "$port" >setup.log 2>&1 & pid=$!
   ./setup-ui build/status $pid >>setup-ui.log 2>&1; ui=$?
