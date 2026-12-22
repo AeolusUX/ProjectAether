@@ -30,3 +30,11 @@ gcc -O3 -pthread hdpack.c -lm -o hdpack
 ```
 
 `PACK_FOLDER` is the folder with `textures.ini`. Copy only `my-pack.aether` into the game's `textures` folder, without the pack: it is much smaller to copy, and the handheld has nothing to convert.
+
+## How the game loads a pack
+
+The game reads the pack's textures on a thread of its own, as it draws them, and shows its own textures until the pack's are read: it never waits for the card while it draws. A texture is taken at once only when its part of the `.aether` file is already in memory. With nothing to read, the thread reads the `.aether` file through, as far as a quarter of the handheld's memory, so the system keeps that part in memory. `AETHER_HD_WARM=0` turns that off (only what is drawn is read), `AETHER_HD_WARM=1` reads all of it.
+
+What it holds is limited: about 32 MB of textures read and not yet handed to the GPU, and about 96 MB on the GPU (it lets go of those not drawn for a while, and, over 128 MB, of the least recently drawn). A pack as it is (`textures.ini` and its pictures) is slower: each `.png` is checked from its header (at most 4096 pixels a side) before it is decoded, and made 512 pixels at most before its smaller levels are made. A picture that fails to read is tried again later, less and less often, and given up after six tries; one that is not a picture it can use is given up at once.
+
+`AETHER_HD` (or the older `BIFROST_HD`) names the pack: a `.aether` file, or a folder. In a folder with more than one `.aether` file, the first by name is used, and `play.log` says so. In a folder with neither a `.aether` file nor `textures.ini`, the game looks in its subfolder named after the game (`UCUS98653` or `UCUS98737`).

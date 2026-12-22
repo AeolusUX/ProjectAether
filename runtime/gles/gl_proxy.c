@@ -592,7 +592,9 @@ static void pt_stop(void) {
     pt_on = 0;
 }
 /* a texture with all its levels (bs: bytes per 4x4 block, or 0 for plain RGBA), from malloc'd memory that is freed once GL has copied it */
-struct pxctex { PxHdr h; GLuint tex; GLenum fmt; int w, h0, nl, bs; void *data; };
+struct pxctex { PxHdr h; GLuint tex; GLenum fmt; int w, h0, nl, bs; void *data; size_t bytes; };
+static size_t px_ctex_bytes;  /* given here and not yet copied and freed: the texture pack's reader keeps it bounded */
+size_t px_texture_pending_bytes(void) { return __atomic_load_n(&px_ctex_bytes, __ATOMIC_ACQUIRE); }
 static void pxr_ctex(void *v) {
     struct pxctex *s = v;
     const uint8_t *p = s->data;
@@ -608,11 +610,18 @@ static void pxr_ctex(void *v) {
     }
     glBindTexture(GL_TEXTURE_2D, (GLuint)was);
     free(s->data);
+    __atomic_sub_fetch(&px_ctex_bytes, s->bytes, __ATOMIC_RELEASE);
 }
 void px_texture_compressed(GLuint tex, GLenum fmt, int w, int h, int nl, int bs, void *data) {
-    if (!px_on || t_gl) { struct pxctex s = { .tex = tex, .fmt = fmt, .w = w, .h0 = h, .nl = nl, .bs = bs, .data = data }; pxr_ctex(&s); return; }
+    size_t bytes = 0;
+    for (int l = 0; l < nl; l++) {
+        const size_t x = w >> l > 0 ? (size_t)(w >> l) : 1, y = h >> l > 0 ? (size_t)(h >> l) : 1;
+        bytes += bs ? (x + 3) / 4 * ((y + 3) / 4) * (size_t)bs : x * y * 4;
+    }
+    __atomic_add_fetch(&px_ctex_bytes, bytes, __ATOMIC_RELEASE);
+    if (!px_on || t_gl) { struct pxctex s = { .tex = tex, .fmt = fmt, .w = w, .h0 = h, .nl = nl, .bs = bs, .data = data, .bytes = bytes }; pxr_ctex(&s); return; }
     struct pxctex *s = px_alloc(sizeof(*s), 0, pxr_ctex);
-    s->tex = tex; s->fmt = fmt; s->w = w; s->h0 = h; s->nl = nl; s->bs = bs; s->data = data;
+    s->tex = tex; s->fmt = fmt; s->w = w; s->h0 = h; s->nl = nl; s->bs = bs; s->data = data; s->bytes = bytes;
     px_commit();
 }
 

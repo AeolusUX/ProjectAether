@@ -1474,14 +1474,19 @@ static GLuint snapshot(int ti, int x, int y, int w, int h) {
 }
 
 /* --- the player's texture pack -------------------------------------------------------------
- * BIFROST_HD: a folder the player may put one in; with nothing in it the game uses its own textures. Either
- *   a .aether file, made from a PPSSPP texture pack by tools/hdpack (loads faster): a table of the pack's names
- *   (pack_hash, rt_gesoft) sorted by name, then ETC2 textures with all their levels; or
- *   the pack as it is: textures.ini and its .dds (DXT5) or .png files, also inside a folder UCUS98653.
+ * AETHER_HD (BIFROST_HD before it): a .aether file, or a folder the player may put a pack in; with nothing in it
+ *   the game uses its own textures. Either a .aether file, made from a PPSSPP texture pack by tools/hdpack (loads
+ *   faster): a table of the pack's names (pack_hash, rt_gesoft) sorted by name, then ETC2 textures with all their
+ *   levels; or the pack as it is: textures.ini and its .dds (DXT5) or .png files, also inside a folder named
+ *   after the game (AETHER_GAME_ID, from the launcher: UCUS98653 or UCUS98737). See rt_hd_load.h.
  * The pack's textures stay loaded by their place in the pack, for all the game's textures of that name. A thread
- * first reads a .aether file through once, so the system keeps it in memory; a texture from the part read so far
- * is there from its first picture on. The others (a pack as it is, or the first seconds) start as the game's own,
- * and the pack's takes over when the thread has read it, so the game never waits for the card. */
+ * reads what the game asks for; when nothing is asked for, it reads a .aether file through (as far as a quarter
+ * of the memory), so the system keeps it in memory. A texture whose part of the file is in memory is there from
+ * its first picture on; the others start as the game's own, and the pack's takes over when the thread has read
+ * it, so the game never waits for the card. */
+static uint8_t *hd_png_sdl(const void *png, size_t n, uint32_t *w, uint32_t *h);
+#define HD_PNG_DECODE hd_png_sdl
+#include "rt_hd_load.h"
 int bifrost_hd_found;          /* there is a pack */
 volatile int bifrost_hd_on = 1;  /* the setting: the pack's textures are shown */
 static int hd_on = 1;          /* for this picture */
@@ -1489,320 +1494,112 @@ uint32_t bifrost_pack_name;    /* of the texture uploaded next */
 uint32_t bifrost_pack_xxh64;
 static SDL_SharedObject *hd_xxhash;
 uint64_t (*bifrost_xxh64)(const void *, size_t, uint64_t);
-typedef struct { uint32_t name, kind; uint16_t w, h; uint32_t size; uint64_t off; } HdTex;  /* kind: 1 no alpha, 2 alpha; its number of levels << 8 */
-static HdTex *hd_dir;
-typedef struct { GLuint tex; int levels, asked; uint32_t bytes; uint64_t used; } HdGl;
+static HdPack hd_p;
 static HdGl *hd_gl;            /* of each, what is loaded */
-static uint64_t hd_warm;       /* the file is in the system's memory up to here */
 static size_t hd_bytes;
 static unsigned long long hd_late;  /* drawn as the game's own first */
-static uint32_t hd_n;
-static int hd_fd = -1;
-#define HD_Q 256
-static struct HdJob { uint64_t key; int at; void *data; int w, h, nl, bs; GLenum fmt; } hd_q[HD_Q];
-static char **hd_file;  /* a pack as it is: each texture's file */
-static unsigned hd_in, hd_read, hd_out;  /* asked for, read, taken */
-static pthread_mutex_t hd_m = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t hd_c = PTHREAD_COND_INITIALIZER;
+static unsigned long long hd_failed, hd_dropped, hd_evicted;
 static unsigned hd_count;
-static void hd_dxt5(const uint8_t *b, uint8_t o[16][4]) {
-    int a[8] = { b[0], b[1] }, c[4][3];
-    if (a[0] > a[1]) for (int i = 1; i < 7; i++) a[i + 1] = ((7 - i) * a[0] + i * a[1]) / 7;
-    else { for (int i = 1; i < 5; i++) a[i + 1] = ((5 - i) * a[0] + i * a[1]) / 5; a[6] = 0; a[7] = 255; }
-    uint64_t ab = 0;
-    for (int i = 0; i < 6; i++) ab |= (uint64_t)b[2 + i] << 8 * i;
-    for (int i = 0; i < 2; i++) {
-        const int v = b[8 + 2 * i] | b[9 + 2 * i] << 8, r = v >> 11, g = v >> 5 & 63, l = v & 31;
-        c[i][0] = r << 3 | r >> 2; c[i][1] = g << 2 | g >> 4; c[i][2] = l << 3 | l >> 2;
+static uint8_t *hd_png_sdl(const void *png, size_t n, uint32_t *w, uint32_t *h) {
+    SDL_IOStream *io = SDL_IOFromConstMem(png, n);
+    SDL_Surface *f = io ? SDL_LoadPNG_IO(io, true) : NULL;
+    SDL_Surface *s = f && f->format != SDL_PIXELFORMAT_RGBA32 ? SDL_ConvertSurface(f, SDL_PIXELFORMAT_RGBA32) : f;
+    uint8_t *out = NULL;
+    if (s && s->w > 0 && s->h > 0 && (out = malloc((size_t)s->w * (size_t)s->h * 4))) {
+        for (int y = 0; y < s->h; y++) memcpy(out + (size_t)y * (size_t)s->w * 4, (const uint8_t *)s->pixels + (size_t)y * (size_t)s->pitch, (size_t)s->w * 4);
+        *w = (uint32_t)s->w; *h = (uint32_t)s->h;
     }
-    for (int k = 0; k < 3; k++) { c[2][k] = (2 * c[0][k] + c[1][k]) / 3; c[3][k] = (c[0][k] + 2 * c[1][k]) / 3; }
-    for (int i = 0; i < 16; i++) {
-        const int q = b[12 + i / 4] >> 2 * (i & 3) & 3;
-        for (int k = 0; k < 3; k++) o[i][k] = (uint8_t)c[q][k];
-        o[i][3] = (uint8_t)a[ab >> 3 * i & 7];
-    }
-}
-static size_t hd_chain(uint32_t w, uint32_t h, int *nl) {  /* bytes of all levels */
-    size_t all = 0;
-    for (*nl = 0;; w = w > 1 ? w / 2 : 1, h = h > 1 ? h / 2 : 1) { all += (size_t)w * h * 4; ++*nl; if (w == 1 && h == 1) return all; }
-}
-/* out: room for all levels, the largest filled in. Makes the others; those over 512 pixels are dropped */
-static void hd_finish(struct HdJob *j, uint8_t *out, uint32_t w, uint32_t h, int nl, size_t all) {
-    uint8_t *s = out;
-    for (uint32_t x = w, y = h; x > 1 || y > 1;) {
-        uint8_t *q = s + (size_t)x * y * 4;
-        const uint32_t nx = x > 1 ? x / 2 : 1, ny = y > 1 ? y / 2 : 1, dx = x > 1, dy = y > 1;
-        for (uint32_t v = 0; v < ny; v++) for (uint32_t u = 0; u < nx; u++) {
-            const uint8_t *p[4] = { s + ((size_t)(v << dy) * x + (u << dx)) * 4 };
-            p[1] = p[0] + 4 * dx; p[2] = p[0] + (size_t)4 * x * dy; p[3] = p[2] + 4 * dx;
-            uint32_t sum[4] = { 0 };
-            for (int i = 0; i < 4; i++) { const uint32_t al = p[i][3] + 1u; for (int k = 0; k < 3; k++) sum[k] += p[i][k] * al; sum[3] += al; }
-            uint8_t *t = q + ((size_t)v * nx + u) * 4;
-            for (int k = 0; k < 3; k++) t[k] = (uint8_t)(sum[k] / sum[3]);
-            t[3] = (uint8_t)((sum[3] - 4 + 2) / 4);
-        }
-        s = q; x = nx; y = ny;
-    }
-    size_t skip = 0;
-    for (; w > 512 || h > 512; nl--) { skip += (size_t)w * h * 4; w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; }
-    if (skip) {
-        memmove(out, out + skip, all - skip);
-        uint8_t *less = realloc(out, all - skip);
-        if (less) out = less;
-    }
-    j->w = (int)w; j->h = (int)h; j->nl = nl; j->bs = 0; j->fmt = GL_RGBA8;
-    j->data = out;
-}
-static void hd_read_png(struct HdJob *j, const char *path) {
-    SDL_Surface *f = SDL_LoadPNG(path), *s = f ? SDL_ConvertSurface(f, SDL_PIXELFORMAT_RGBA32) : NULL;
-    if (s && s->w > 0 && s->h > 0 && s->w <= 4096 && s->h <= 4096) {
-        int nl;
-        const size_t all = hd_chain((uint32_t)s->w, (uint32_t)s->h, &nl);
-        uint8_t *out = malloc(all);
-        for (int y = 0; out && y < s->h; y++) memcpy(out + (size_t)y * (size_t)s->w * 4, (const uint8_t *)s->pixels + (size_t)y * (size_t)s->pitch, (size_t)s->w * 4);
-        if (out) hd_finish(j, out, (uint32_t)s->w, (uint32_t)s->h, nl, all);
-    }
-    SDL_DestroySurface(s);
+    if (s != f) SDL_DestroySurface(s);
     SDL_DestroySurface(f);
-}
-/* a .dds file: from its first level of at most 512 pixels */
-static void hd_read_dds(struct HdJob *j, const char *path) {
-    uint8_t d[128], *in = NULL, *out = NULL;
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    if (pread(fd, d, 128, 0) != 128 || memcmp(d, "DDS ", 4) || memcmp(d + 84, "DXT5", 4)) goto end;
-    uint32_t h, w, mips;
-    memcpy(&h, d + 12, 4); memcpy(&w, d + 16, 4); memcpy(&mips, d + 28, 4);
-    if (!w || !h || w > 8192 || h > 8192) goto end;
-    off_t at = 128;
-    for (; (w > 512 || h > 512) && mips > 1; mips--) {
-        at += (off_t)((w + 3) / 4) * ((h + 3) / 4) * 16;
-        w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
-    }
-    const size_t n = (size_t)((w + 3) / 4) * ((h + 3) / 4) * 16;
-    size_t got = 0;
-    int nl;
-    const size_t all = hd_chain(w, h, &nl);
-    if (!(in = malloc(n)) || !(out = malloc(all))) goto end;
-    while (got < n) { ssize_t r = pread(fd, in + got, n - got, at + (off_t)got); if (r <= 0) goto end; got += (size_t)r; }
-    const uint8_t *b = in;
-    for (uint32_t y = 0; y < h; y += 4) for (uint32_t x = 0; x < w; x += 4, b += 16) {
-        uint8_t o[16][4];
-        hd_dxt5(b, o);
-        for (uint32_t i = 0; i < 16; i++) if (x + (i & 3) < w && y + (i >> 2) < h) memcpy(out + ((size_t)(y + (i >> 2)) * w + x + (i & 3)) * 4, o[i], 4);
-    }
-    hd_finish(j, out, w, h, nl, all);
-    out = NULL;
-end:
-    free(in);
-    free(out);
-    close(fd);
-}
-static void hd_read_packed(struct HdJob *j) {
-    const HdTex *t = &hd_dir[j->at];
-    char *d = malloc(t->size);
-    size_t n = 0;
-    while (d && n < t->size) {
-        ssize_t r = pread(hd_fd, d + n, t->size - n, (off_t)(t->off + n));
-        if (r <= 0) { free(d); return; }
-        n += (size_t)r;
-    }
-    const int alpha = (t->kind & 255) != 1;
-    j->w = t->w; j->h = t->h; j->nl = (int)(t->kind >> 8); j->bs = alpha ? 16 : 8;
-    j->fmt = alpha ? GL_COMPRESSED_RGBA8_ETC2_EAC : GL_COMPRESSED_RGB8_ETC2;
-    j->data = d;
+    return out;
 }
 static void *hd_thread(void *u) {
     px_off_gl_core();
-    (void)u;
-    enum { STEP = 1 << 20 };
-    char *buf = hd_file ? NULL : malloc(STEP);
-    uint64_t at = 0;
-    for (;;) {
-        pthread_mutex_lock(&hd_m);
-        while (hd_read == hd_in) {
-            if (!buf) { pthread_cond_wait(&hd_c, &hd_m); continue; }
-            pthread_mutex_unlock(&hd_m);  /* nothing asked for: on through the file */
-            const ssize_t r = pread(hd_fd, buf, STEP, (off_t)at);
-            if (r > 0) { at += (uint64_t)r; __atomic_store_n(&hd_warm, at, __ATOMIC_RELEASE); }
-            else { free(buf); buf = NULL; printf("[gpu] texture pack: read ahead, %llu MB\n", (unsigned long long)at >> 20); }
-            pthread_mutex_lock(&hd_m);
-        }
-        struct HdJob *j = &hd_q[hd_read % HD_Q];
-        pthread_mutex_unlock(&hd_m);
-        if (hd_file) {
-            const char *p = hd_file[j->at];
-            if (!strcasecmp(p + strlen(p) - 4, ".png")) hd_read_png(j, p); else hd_read_dds(j, p);
-        }
-        else hd_read_packed(j);
-        pthread_mutex_lock(&hd_m);
-        hd_read++;
-        pthread_mutex_unlock(&hd_m);
-    }
+    hd_worker(u);
     return NULL;
 }
 static int hd_start(void) {
     pthread_t th;
-    if (!(hd_gl = calloc(hd_n ? hd_n : 1, sizeof *hd_gl))) return 0;
-    if (pthread_create(&th, NULL, hd_thread, NULL)) return 0;
+    if (!(hd_gl = calloc(hd_p.n ? hd_p.n : 1, sizeof *hd_gl))) return 0;
+    hd_p.owed = px_texture_pending_bytes;
+    if (pthread_create(&th, NULL, hd_thread, &hd_p)) return 0;
     pthread_detach(th);
     bifrost_hd_found = 1;
-    printf("[gpu] texture pack: %u textures\n", hd_n);
-    return 1;
-}
-static int hd_by_name(const void *a, const void *b) {  /* the same name twice: the later line first */
-    const HdTex *x = a, *y = b;
-    return x->name != y->name ? (x->name < y->name ? -1 : 1) : x->off > y->off ? -1 : 1;
-}
-static int hd_open_ini(const char *dir) {  /* 1: there was one */
-    char path[1024], l[1024];
-    snprintf(path, sizeof path, "%s/textures.ini", dir);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char **file = NULL;
-    uint32_t n = 0, cap = 0, m = 0;
-    int quick = 0;
-    while (fgets(l, sizeof l, f)) {
-        char key[32], val[768], hash[16];
-        if (sscanf(l, " hash = %15[a-z0-9]", hash) == 1) quick = !strcmp(hash, "quick");
-        if (sscanf(l, " %31[0-9a-fA-F] = %767[^#\r\n]", key, val) != 2 || strlen(key) != 24) continue;
-        size_t k = strlen(val);
-        while (k && (val[k - 1] == ' ' || val[k - 1] == '\t')) val[--k] = 0;
-        for (char *c = val; *c; c++) if (*c == '\\') *c = '/';
-        if (k < 5 || (strcasecmp(val + k - 4, ".dds") && strcasecmp(val + k - 4, ".png")) || val[0] == '/' || strstr(val, "..") || n >= 100000) continue;
-        if (n == cap) {
-            cap = cap ? cap * 2 : 1024;
-            hd_dir = realloc(hd_dir, cap * sizeof(HdTex));
-            file = realloc(file, cap * sizeof(char *));
-            if (!hd_dir || !file) { fclose(f); return 1; }
-        }
-        snprintf(path, sizeof path, "%s/%s", dir, val);
-        hd_dir[n] = (HdTex){ .name = (uint32_t)strtoul(key + 16, NULL, 16), .off = n };
-        file[n++] = strdup(path);
-    }
-    fclose(f);
-    if (!n || !quick) { fprintf(stderr, "[gpu] %s/textures.ini: %s\n", dir, n ? "only packs with hash = quick work" : "no .dds or .png textures in it"); return 1; }
-    qsort(hd_dir, n, sizeof(HdTex), hd_by_name);
-    if (!(hd_file = malloc(n * sizeof(char *)))) return 1;
-    for (uint32_t i = 0; i < n; i++) if (!m || hd_dir[m - 1].name != hd_dir[i].name) { hd_file[m] = file[hd_dir[i].off]; hd_dir[m++] = hd_dir[i]; }
-    free(file);
-    hd_n = m;
-    hd_start();
+    printf("[gpu] texture pack: %u textures\n", hd_p.n);
     return 1;
 }
 static void hd_open(void) {
-    const char *path = getenv("BIFROST_HD");
-    char found[1024] = "";
-    DIR *dp = path ? opendir(path) : NULL;
-    if (dp) {
-        for (struct dirent *e; (e = readdir(dp));) {
-            const size_t k = strlen(e->d_name);
-            if (k > 7 && e->d_name[0] != '.' && !strcasecmp(e->d_name + k - 7, ".aether") && !found[0]) snprintf(found, sizeof found, "%s/%s", path, e->d_name);
-        }
-        closedir(dp);
-        if (!found[0]) {
-            snprintf(found, sizeof found, "%s/UCUS98653", path);
-            if (!hd_open_ini(path)) hd_open_ini(found);
-            return;
-        }
-        path = found;
+    const char *path = getenv("AETHER_HD");
+    if (!path || !*path) path = getenv("BIFROST_HD");
+    char used[1024];
+    hd_pack_init(&hd_p);
+    if (!hd_pack_open(&hd_p, path, getenv("AETHER_GAME_ID"), used, sizeof used) || !hd_start()) return;
+    const char *filename = strrchr(used, '/');
+    if (!hd_p.file && !strcmp(filename ? filename + 1 : used, "Definitive-GoS.aether")) {
+        hd_xxhash = SDL_LoadObject("libxxhash.so.0");
+        if (hd_xxhash)
+            bifrost_xxh64 = (uint64_t (*)(const void *, size_t, uint64_t))
+                SDL_LoadFunction(hd_xxhash, "XXH64");
+        printf("[gpu] Definitive GoS texture hashes: %s\n",
+               bifrost_xxh64 ? "XXH64 and quick" : "quick only (XXH64 unavailable)");
     }
-    uint32_t hd[4];
-    struct stat st;
-    if (!path || (hd_fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) return;
-    if (fstat(hd_fd, &st) || pread(hd_fd, hd, 16, 0) != 16 || hd[0] != 0x31585441 || hd[2] != sizeof(HdTex) || !hd[1] || hd[1] > 100000) goto bad;
-    hd_n = hd[1];
-    const size_t dir = hd_n * sizeof(HdTex);
-    if (!(hd_dir = malloc(dir)) || pread(hd_fd, hd_dir, dir, 16) != (ssize_t)dir) goto bad;
-    for (uint32_t i = 0; i < hd_n; i++) {
-        const HdTex *t = &hd_dir[i];
-        const int nl = (int)(t->kind >> 8), bs = (t->kind & 255) == 1 ? 8 : 16;
-        size_t n = 0;
-        if (nl < 1 || nl > 12 || !t->w || !t->h || t->w > 2048 || t->h > 2048 || (imax(t->w, t->h) >> (nl - 1)) < 1) goto bad;
-        for (int l = 0; l < nl; l++) n += (size_t)((imax(1, t->w >> l) + 3) / 4) * (size_t)((imax(1, t->h >> l) + 3) / 4) * (size_t)bs;
-        if (n != t->size || t->off + n > (uint64_t)st.st_size || (i && t->name <= hd_dir[i - 1].name)) goto bad;
-    }
-    if (hd_start()) {
-        const char *filename = strrchr(path, '/');
-        if (!strcmp(filename ? filename + 1 : path, "Definitive-GoS.aether")) {
-            hd_xxhash = SDL_LoadObject("libxxhash.so.0");
-            if (hd_xxhash)
-                bifrost_xxh64 = (uint64_t (*)(const void *, size_t, uint64_t))
-                    SDL_LoadFunction(hd_xxhash, "XXH64");
-            printf("[gpu] Definitive GoS texture hashes: %s\n",
-                   bifrost_xxh64 ? "XXH64 and quick" : "quick only (XXH64 unavailable)");
-        }
-        return;
-    }
-bad:
-    fprintf(stderr, "[gpu] %s is not a texture pack this game can use\n", path);
-    close(hd_fd);
-    hd_fd = -1;
 }
 static int hd_find(uint32_t name) {  /* 1 + its place, or 0 */
-    uint32_t a = 0, b = bifrost_hd_found ? hd_n : 0;
-    while (a < b) { uint32_t m = (a + b) / 2; if (hd_dir[m].name < name) a = m + 1; else b = m; }
-    return bifrost_hd_found && a < hd_n && hd_dir[a].name == name ? (int)a + 1 : 0;
+    uint32_t a = 0, b = bifrost_hd_found ? hd_p.n : 0;
+    while (a < b) { uint32_t m = (a + b) / 2; if (hd_p.dir[m].name < name) a = m + 1; else b = m; }
+    return bifrost_hd_found && a < hd_p.n && hd_p.dir[a].name == name ? (int)a + 1 : 0;
+}
+static void hd_drop(uint32_t at) {
+    glDeleteTextures(1, &hd_gl[at].tex);
+    hd_evicted++;
+    g_state_epoch++;
 }
 static void hd_use(int at, const struct HdJob *j) {  /* takes j's data */
     HdGl *g = &hd_gl[at];
-    size_t n = 0;
-    for (int l = 0, w = j->w, h = j->h; l < j->nl; l++, w = imax(1, w / 2), h = imax(1, h / 2)) n += j->bs ? (size_t)((w + 3) / 4) * (size_t)((h + 3) / 4) * (size_t)j->bs : (size_t)w * (size_t)h * 4;
-    glGenTextures(1, &g->tex);
-    px_texture_compressed(g->tex, j->fmt, j->w, j->h, j->nl, j->bs, j->data);
-    g->levels = j->nl; g->bytes = (uint32_t)n; g->used = g_frame;
-    hd_bytes += n;
+    static const GLenum fmt[] = { GL_RGBA8, GL_COMPRESSED_RGB8_ETC2, GL_COMPRESSED_RGBA8_ETC2_EAC };
+    if (hd_bytes + j->bytes > HD_RESIDENT_HARD) hd_evict_pick(hd_gl, hd_p.n, g_frame, &hd_bytes, j->bytes, 0, hd_drop);
+    GLuint t;
+    glGenTextures(1, &t);
+    g->tex = t;
+    px_texture_compressed(t, fmt[j->fmt], j->w, j->h, j->nl, j->bs, j->data);
+    g->levels = j->nl; g->bytes = (uint32_t)j->bytes; g->used = g_frame; g->fails = 0;
+    hd_bytes += j->bytes;
     hd_count++;
     g_state_epoch++;
 }
-/* at once, when it comes out of memory */
+/* at once, when its part of the .aether is in memory: copying it then does not wait for the card */
 static void hd_now(int at) {
-    const HdTex *t = &hd_dir[at];
-    if (hd_file || hd_gl[at].tex || old_way(8) || t->off + t->size > __atomic_load_n(&hd_warm, __ATOMIC_ACQUIRE)) return;
-    struct HdJob j = { .at = at };
-    hd_read_packed(&j);
-    if (j.data) hd_use(at, &j);
+    const HdTex *t = &hd_p.dir[at];
+    if (hd_p.file || hd_gl[at].tex || hd_gl[at].bad || old_way(8) || !hd_resident(&hd_p, t->off, t->size)) return;
+    uint8_t *d = malloc(t->size);
+    if (!d) return;
+    memcpy(d, hd_p.map + t->off, t->size);
+    const int alpha = (t->kind & 255) != 1;
+    const struct HdJob j = { .at = at, .data = d, .bytes = t->size, .w = t->w, .h = t->h, .nl = (int)(t->kind >> 8),
+                             .bs = alpha ? 16 : 8, .fmt = alpha ? HD_ETC2_RGBA : HD_ETC2_RGB };
+    hd_use(at, &j);
 }
 /* those not drawn for a while go when there are many: they are soon back */
 static void hd_evict(void) {
     if (hd_on != bifrost_hd_on) { hd_on = bifrost_hd_on; g_state_epoch++; }
-    if (!bifrost_hd_found || g_frame % 120 || hd_bytes < (size_t)96 << 20) return;
-    for (uint32_t i = 0; i < hd_n; i++) {
-        HdGl *g = &hd_gl[i];
-        if (!g->tex || g_frame - g->used < 600) continue;
-        glDeleteTextures(1, &g->tex);
-        hd_bytes -= g->bytes;
-        *g = (HdGl){ 0 };
-        g_state_epoch++;
-    }
+    if (!bifrost_hd_found) return;
+    if (g_frame % 120 == 0 || hd_bytes > HD_RESIDENT_HARD) hd_evict_pick(hd_gl, hd_p.n, g_frame, &hd_bytes, 0, g_frame % 120 == 0, hd_drop);
 }
 static void hd_ask(TexEntry *e) {
-    if (hd_gl[e->hd - 1].asked) return;
-    pthread_mutex_lock(&hd_m);
-    if (hd_in - hd_out < HD_Q) {
-        hd_q[hd_in % HD_Q] = (struct HdJob){ .key = e->key, .at = e->hd - 1 };
-        hd_in++;
-        hd_gl[e->hd - 1].asked = 1;
-        hd_late++;
-        pthread_cond_signal(&hd_c);
-    }
-    pthread_mutex_unlock(&hd_m);
+    HdGl *g = &hd_gl[e->hd - 1];
+    if (!hd_may_ask(g, g_frame)) return;
+    if (hd_q_ask(&hd_p, e->hd - 1)) { g->asked = 1; hd_late++; }
 }
 static TexEntry *tex_slot(uint64_t key);
 static void hd_take(void) {  /* once a picture: what has been read, two at most */
     if (!bifrost_hd_found) return;
-    for (int k = 0; k < 2; k++) {
-        pthread_mutex_lock(&hd_m);
-        const int any = hd_out != hd_read;
-        struct HdJob j = hd_q[hd_out % HD_Q];
-        pthread_mutex_unlock(&hd_m);
-        if (!any) return;
-        if (j.data && !hd_gl[j.at].tex) hd_use(j.at, &j);
-        else free(j.data);
-        if (hd_gl[j.at].tex) hd_gl[j.at].asked = 0;  /* to be asked for again once it is gone */
-        pthread_mutex_lock(&hd_m);
-        hd_out++;
-        pthread_mutex_unlock(&hd_m);
+    struct HdJob j;
+    for (int k = 0; k < 2 && hd_q_take(&hd_p, &j); k++) {
+        HdGl *g = &hd_gl[j.at];
+        g->asked = 0;  /* to be asked for again once it is gone */
+        if (j.data && !g->tex) hd_use(j.at, &j);
+        else if (j.data) { free(j.data); hd_dropped++; }  /* loaded meanwhile (hd_now) */
+        else if (!g->tex) { hd_note_fail(g, j.fail, g_frame); hd_failed++; }
     }
 }
 
@@ -1854,7 +1651,7 @@ void rt_gpu_texture_upload(uint64_t key, int w, int h, int levels, const uint32_
         const int xxh_match = hd_find(bifrost_pack_xxh64);
         if (xxh_match) e->hd = xxh_match;
     }
-    if (e->hd && hd_on) hd_now(e->hd - 1);
+    if (e->hd && hd_on) hd_now(e->hd - 1);  /* only when it would not wait for the card (P03) */
     e->w = w;
     e->h = h;
     e->levels = nl;
@@ -3272,7 +3069,11 @@ void rt_gpu_report(void) {
     if (!g_on) return;
     if (g_threaded > 0) printf("[gpu] game thread waited for the drawing %llu times, %.1f s in all\n", g_waits, g_wait_us / 1e6);
     if (g_threaded > 0) printf("[gpu] sceGeListSync: waited %llu times (%.1f s), %llu asked while drawing\n", g_lwaits, g_lwait_us / 1e6, g_lpeeks);
-    if (bifrost_hd_found) printf("[gpu] %u textures taken from the pack, %llu of them after a moment with the game's own\n", hd_count, hd_late);
+    if (bifrost_hd_found) pthread_mutex_lock(&hd_p.m);
+    if (bifrost_hd_found) printf("[gpu] %u textures taken from the pack, %llu of them after a moment with the game's own; %llu reads failed, "
+                                 "%llu let go for memory, %llu read twice; the reading thread waited %llu times for GL, at most %zu KB read and not yet taken\n",
+                                 hd_count, hd_late, hd_failed, hd_evicted, hd_dropped, hd_p.waits, hd_p.peak >> 10);
+    if (bifrost_hd_found) pthread_mutex_unlock(&hd_p.m);
     printf("[gpu] GLES %llu frames: %llu draws (%llu merged into the one before, %llu GL draws), %llu vertices, %llu texture uploads (%.1f MB)\n",
            (unsigned long long)g_st.frames, (unsigned long long)g_st.draws, (unsigned long long)g_st.merged, (unsigned long long)g_st.gl_draws,
            (unsigned long long)g_st.verts, (unsigned long long)g_st.uploads, g_st.upload_bytes / 1048576.0);

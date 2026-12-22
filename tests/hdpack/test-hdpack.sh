@@ -229,7 +229,8 @@ else echo "skip old-list: BASELINE_SRC not set"; fi
 
 t_begin "threads"
 if gcc -O1 -g -std=gnu11 -pthread -fsanitize=thread "$SRC" -o "$W/hdpack-tsan" -lm 2>/dev/null; then
-  TSAN_OPTIONS=halt_on_error=1 "$W/hdpack-tsan" "$P5" "$W/tsan.aether" 512 4 "$W/tsan.status" >/dev/null 2>"$W/tsan.err"
+  if setarch "$(uname -m)" -R true 2>/dev/null; then norand=(setarch "$(uname -m)" -R); else norand=(); fi   # TSan needs it here
+  TSAN_OPTIONS=halt_on_error=1 "${norand[@]}" "$W/hdpack-tsan" "$P5" "$W/tsan.aether" 512 4 "$W/tsan.status" >/dev/null 2>"$W/tsan.err"
   st=$?
   if grep -q 'FATAL: ThreadSanitizer: unexpected memory mapping' "$W/tsan.err"; then echo "skip ThreadSanitizer: not supported by this kernel's memory layout"
   else

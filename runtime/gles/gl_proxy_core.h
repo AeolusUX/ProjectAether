@@ -20,3 +20,4 @@ bool px_SDL_GL_DestroyContext(SDL_GLContext c);
 #define SDL_GL_DestroyContext px_SDL_GL_DestroyContext
 /* tex gets fmt, w x h, nl levels of bs-byte blocks; data is from malloc and is freed */
 void px_texture_compressed(GLuint tex, GLenum fmt, int w, int h, int nl, int bs, void *data);
+size_t px_texture_pending_bytes(void);  /* bytes given to px_texture_compressed and not yet freed */
