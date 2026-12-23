@@ -79,15 +79,25 @@ stop_setup() {
   kill "$guard" 2>/dev/null; wait "$guard" 2>/dev/null
 }
 iso=$(find_disc) && use_disc "$iso" && export AETHER_GAME_ID="$game_id"
-if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! cmp -s VERSION build/version ||
+if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! same_file VERSION build/version ||
   [ "$(disc_stamp "$iso")" != "$(cat build/disc 2>/dev/null)" ]; then
   rm -f build/status
-  setsid bash setup/setup.sh "$port" >setup.log 2>&1 & pid=$!
+  # in a process group of its own, so that stop_setup reaches all of it: setsid, or BusyBox's, or else bash's job
+  # control (firmware without either, as PAN4ELEC)
+  if command -v setsid >/dev/null 2>&1; then
+    setsid bash setup/setup.sh "$port" >setup.log 2>&1 & pid=$!
+  elif command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx setsid; then
+    busybox setsid bash setup/setup.sh "$port" >setup.log 2>&1 & pid=$!
+  else
+    set -m
+    bash setup/setup.sh "$port" </dev/null >setup.log 2>&1 & pid=$!
+    set +m
+  fi
   ./setup-ui build/status $pid >>setup-ui.log 2>&1; ui=$?
   # no screen: the setup still runs to its end
   [ $ui = 3 ] && wait $pid
   if [ $ui = 2 ]; then stop_setup $pid; fi
-  if [ $ui = 1 ] || [ $ui = 2 ] || ! cmp -s VERSION build/version; then exit 1; fi
+  if [ $ui = 1 ] || [ $ui = 2 ] || ! same_file VERSION build/version; then exit 1; fi
   iso=$(find_disc) && use_disc "$iso" || exit 1
   export AETHER_GAME_ID="$game_id"
 fi

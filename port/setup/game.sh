@@ -15,6 +15,24 @@ case "$package_id" in
   *) return 1 ;;
 esac
 game_id=$package_id
+# same_file A B: true when the two files hold the same bytes. Some firmware (PAN4ELEC) has no cmp, nor a BusyBox
+# with it, so Python, which the setup needs anyway, compares them there.
+same_file() {
+  if command -v cmp >/dev/null 2>&1; then
+    cmp -s -- "$1" "$2"
+  elif command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx cmp; then
+    busybox cmp -s "$1" "$2"
+  else
+    python3 -I -c 'import os, sys
+a, b = sys.argv[1:3]
+if os.path.getsize(a) != os.path.getsize(b): sys.exit(1)
+with open(a, "rb") as fa, open(b, "rb") as fb:
+    while True:
+        x = fa.read(1 << 20)
+        if x != fb.read(1 << 20): sys.exit(1)
+        if not x: sys.exit(0)' "$1" "$2" 2>/dev/null
+  fi
+}
 
 # the release a game ID names, for the player's messages
 game_region() {
@@ -127,14 +145,14 @@ _mig_file() {
     return 1
   fi
   tmp="${dst%/*}/.aether-migrate.$$.$RANDOM"
-  if [ -e "$tmp" ] || [ -L "$tmp" ] || ! cp -- "$src" "$tmp" 2>/dev/null || ! cmp -s -- "$src" "$tmp"; then
+  if [ -e "$tmp" ] || [ -L "$tmp" ] || ! cp -- "$src" "$tmp" 2>/dev/null || ! same_file "$src" "$tmp"; then
     rm -f -- "$tmp"
     _mig_note "$(_mig_kind "$src")" "$src" "could not be copied (is the card full?)"
     return 1
   fi
   touch -r "$src" "$tmp" 2>/dev/null
   _mig_fsync "$tmp"
-  if [ -e "$dst" ] || [ -L "$dst" ] || ! mv -f -- "$tmp" "$dst" 2>/dev/null || [ -e "$tmp" ] || ! cmp -s -- "$src" "$dst"; then
+  if [ -e "$dst" ] || [ -L "$dst" ] || ! mv -f -- "$tmp" "$dst" 2>/dev/null || [ -e "$tmp" ] || ! same_file "$src" "$dst"; then
     rm -f -- "$tmp"
     _mig_note "$(_mig_kind "$src")" "$src" "could not be copied"
     return 1
@@ -168,7 +186,7 @@ _mig_entry() {
   if [ ! -f "$src" ]; then _mig_note "$(_mig_kind "$src")" "$src" "is not a regular file"; return 0; fi
   if [ -e "$dst" ]; then
     # the same file at both places: an earlier move that was cut off before it removed the old one
-    if [ -f "$dst" ] && cmp -s -- "$src" "$dst"; then rm -f -- "$src"; return 0; fi
+    if [ -f "$dst" ] && same_file "$src" "$dst"; then rm -f -- "$src"; return 0; fi
     _mig_note "$(_mig_kind "$src")" "$src" "differs from ${dst#./}"
     return 0
   fi
@@ -219,7 +237,7 @@ move_old_install() (
     done
     # a settings.txt that is just the package's defaults (made by a launch before the move) gives way to the player's
     if [ -f "$_mig_old/settings.txt" ] && [ ! -L settings.txt ] && [ -f settings.txt ] &&
-       cmp -s settings.txt setup/settings-default.txt && ! cmp -s settings.txt "$_mig_old/settings.txt"; then
+       same_file settings.txt setup/settings-default.txt && ! same_file settings.txt "$_mig_old/settings.txt"; then
       rm -f settings.txt
     fi
     for x in settings.txt test-switches.txt controls.txt; do

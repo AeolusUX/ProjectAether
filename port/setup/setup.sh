@@ -182,7 +182,7 @@ chmod +x "$B/$port_id.tmp" && mv -f "$B/$port_id.tmp" "$B/$port_id" || fail "The
 image_ok || fail "The game image is missing."
 # the version last, and only once the rest is on the card: play.sh starts the game only when it matches
 sync
-cp VERSION "$B/version.tmp" && cmp -s VERSION "$B/version.tmp" && mv -f "$B/version.tmp" "$B/version" ||
+cp VERSION "$B/version.tmp" && same_file VERSION "$B/version.tmp" && mv -f "$B/version.tmp" "$B/version" ||
   fail "The game could not be saved. Is the card full?"
 sync
 say "ready"
