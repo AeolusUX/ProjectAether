@@ -25,6 +25,8 @@ Your handheld needs a 64-bit firmware. The ports are tested on dArkOS. KNULLI an
 2. Put your own US ISO in the game's `gamedata` folder:
    - *Chains of Olympus* (`UCUS98653`): `ports/aethercoo/gamedata`
    - *Ghost of Sparta* (`UCUS98737`): `ports/aethergos/gamedata`
+
+   The European discs (`UCES00842`, and `UCES01401` or `UCES01473`) go in the same folders. They are a preview, not yet tried on a European disc: see [docs/regions.md](docs/regions.md).
 3. Plug in the charger and start the game from the **Ports** menu. The first launch sets up the game, which takes a few minutes. If it's stopped, it continues the next time.
 
 CSO files do not work.
@@ -75,6 +77,7 @@ What a pack needs, and how to convert it on a PC, is in [docs/hd-textures.md](do
 - [Building and development](docs/building.md): building the packages, test switches and the repository layout
 - [KNULLI](docs/knulli.md): which handhelds, how it starts there, and what to check on a first try
 - [muOS](docs/muos.md): the same for muOS
+- [European releases](docs/regions.md): the preview, what it lacks so far, and what to check
 
 ## Problems
 

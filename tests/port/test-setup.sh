@@ -24,7 +24,8 @@ echo "$t" >>"$FAKE_LOG"
 [ "${FAKE_FAIL:-}" = "$t" ] && exit 1
 if [ "$t" = gow_disc ]; then
   # the "program" on a stand-in disc is the disc file's content
-  case "$*" in *--id*) cat setup/game-id ;; *--decrypt-eboot*) cat "$2" >"${@: -1}" ;; esac
+  # the disc's ID: FILE.id next to a stand-in disc, else the package's own
+  case "$*" in *--id*) cat "$2.id" 2>/dev/null || cat setup/game-id ;; *--decrypt-eboot*) cat "$2" >"${@: -1}" ;; esac
   exit 0
 fi
 out=; for ((i = 1; i <= $#; i++)); do [ "${!i}" = -o ] && { j=$((i + 1)); out=${!j}; }; done
@@ -37,6 +38,8 @@ a = sys.argv; out = a[a.index("--out") + 1]; prog = a[a.index("--progress") + 1]
 assert a[a.index("--executables") + 1] == "setup/executables.txt"
 os.makedirs(out, exist_ok=True)
 open(os.environ["FAKE_LOG"], "a").write("translate\n")
+arg = lambda k: a[a.index(k) + 1]  # noqa: E731
+open(os.environ["FAKE_LOG"], "a").write(f"translate-args {arg('--game-id')} {arg('--ghidra')} {arg('--hot')} {arg('--elf').rsplit('/', 1)[-1]}\n")
 def put(n, s):
     open(os.path.join(out, n + ".tmp"), "w").write(s); os.replace(os.path.join(out, n + ".tmp"), os.path.join(out, n))
 for n in ("funcs.h", "stubs.c", "table.c", "module_info.c"): put(n, "x\n")
@@ -47,7 +50,7 @@ for i, n in enumerate(names):
     if i == 20 and os.environ.get("FAKE_TRANSLATE_SLEEP"): time.sleep(float(os.environ["FAKE_TRANSLATE_SLEEP"]))
 open(os.path.join(out, "image.bin"), "wb").write(b"\1" * 4096)
 sha = hashlib.sha256(open(a[a.index("--elf") + 1], "rb").read()).hexdigest()
-put("executable.txt", f"UCUS98653 {sha} unknown\n")
+put("executable.txt", f"{arg('--game-id')} {sha} unknown\n")
 PY
   : >"$d/setup/executables.txt"
 }
@@ -129,6 +132,41 @@ check "with its own identity" bash -c "read -r _ h _ <'$P/build/executable' && t
 check "ready" ready "$P"
 rm "$P/build/disc"; : >"$P/tools.log"
 run_setup "$P"; check "a build from before this check (no disc record) is translated again" test $? = 0 -a "$(count "$P" translate)" = 1
+
+t_begin "european"
+P=$W/eu; make_setup_package "$P"; echo UCES00842 >"$P/gamedata/game.iso.id"
+run_setup "$P"; check "the European Chains of Olympus sets up" test $? = 0
+check "ready" ready "$P"
+check "translated as UCES00842, from its own program, with the package's map and no hot list" \
+  grep -qx "translate-args UCES00842 setup/UCUS98653.recomp.json /dev/null UCES00842_EBOOT.BIN" "$P/tools.log"
+check "setup.log says which release" grep -q "(UCES00842, European)" "$P/setup.log"
+check "the build records that release" bash -c "read -r g _ <'$P/build/executable' && test \$g = UCES00842"
+check "the program file is not left on the card" bash -c "! ls '$P/build/' | grep -q EBOOT"
+P=$W/eu-us; make_setup_package "$P"
+run_setup "$P"; check "the US one still gets its hot list" grep -qx "translate-args UCUS98653 setup/UCUS98653.recomp.json setup/hot-functions.txt UCUS98653_EBOOT.BIN" "$P/tools.log"
+
+t_begin "european-gos"
+for id in UCES01401 UCES01473; do
+  P=$W/eugos-$id; make_setup_package "$P"; echo UCUS98737 >"$P/setup/game-id"; echo "$id" >"$P/gamedata/game.iso.id"
+  run_setup "$P"; check "$id sets up in the Ghost of Sparta package" bash -c "test $? = 0 && test -x '$P/build/aethergos'"
+  check "$id: translated as $id with Ghost of Sparta's map" grep -qx "translate-args $id setup/UCUS98737.recomp.json /dev/null ${id}_EBOOT.BIN" "$P/tools.log"
+done
+
+t_begin "region-choice"
+P=$W/both; make_setup_package "$P"; echo UCUS98737 >"$P/setup/game-id"
+head -c 2048 /dev/urandom >"$P/gamedata/a.iso"; echo UCES01473 >"$P/gamedata/a.iso.id"
+echo UCUS98737 >"$P/gamedata/game.iso.id"
+run_setup "$P"; check "with a European and a US disc, the US one is used" grep -q "translate-args UCUS98737 " "$P/tools.log"
+rm "$P/gamedata/game.iso"; : >"$P/tools.log"
+run_setup "$P"; check "with the US one gone, the European one is translated" grep -q "translate-args UCES01473 " "$P/tools.log"
+
+t_begin "wrong-game"
+P=$W/wrong; make_setup_package "$P"; echo UCES01401 >"$P/gamedata/game.iso.id"
+run_setup "$P"; check "Ghost of Sparta in the Chains of Olympus package fails" test $? = 1
+check "and names the releases that work" grep -q "Expected the US (UCUS98653) or European (UCES00842) version of Chains of Olympus" "$P/build/status"
+P=$W/wrong2; make_setup_package "$P"; echo UCUS98737 >"$P/setup/game-id"; echo ULUS10000 >"$P/gamedata/game.iso.id"
+run_setup "$P"; check "another game in the Ghost of Sparta package names its three releases" \
+  grep -q "Expected the US (UCUS98737) or European (UCES01401, UCES01473) version of Ghost of Sparta" "$P/build/status"
 
 t_begin "launcher-disc-check"
 check "play.sh runs the setup when the disc record differs" grep -q 'disc_stamp "\$iso")" != "\$(cat build/disc' "$REPO/port/launcher/play.sh"

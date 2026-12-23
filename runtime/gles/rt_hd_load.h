@@ -396,7 +396,12 @@ static int hd_open_ini(HdPack *p, const char *dir) {
     p->dir = d; p->n = m; p->file = byat; p->root = root;
     return 1;
 }
-static int hd_game_id_ok(const char *id) { return id && (!strcmp(id, "UCUS98653") || !strcmp(id, "UCUS98737")); }
+/* the releases the ports play: the US ones and the European ones (docs/regions.md) */
+static int hd_game_id_ok(const char *id) {
+    static const char *const ids[] = { "UCUS98653", "UCES00842", "UCUS98737", "UCES01401", "UCES01473" };
+    for (size_t i = 0; id && i < sizeof ids / sizeof *ids; i++) if (!strcmp(id, ids[i])) return 1;
+    return 0;
+}
 static int hd_by_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 /* the .aether files of DIR, sorted: the first is the one used. How many; *first: its path (malloc'd) */
 static int hd_find_aether(const char *dir, char **first) {
@@ -424,7 +429,7 @@ static int hd_find_aether(const char *dir, char **first) {
     return n;
 }
 /* PATH: a .aether file, or a folder with one (the first by name) or with textures.ini. In a folder with
- * neither, its subfolder named GAME_ID, when that is one of the two US releases. 1: a pack is open; *used: what */
+ * neither, its subfolder named GAME_ID, when that is one of the releases above. 1: a pack is open; *used: what */
 static int hd_pack_open(HdPack *p, const char *path, const char *game_id, char *used, size_t used_n) {
     struct stat st;
     if (used_n) used[0] = 0;

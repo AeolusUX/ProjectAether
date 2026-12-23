@@ -4,8 +4,8 @@
 set -euo pipefail
 target=${1:-coo}
 case "$target" in
-    coo) port_id=aethercoo; game_id=UCUS98653; title='Chains of Olympus'; releasedate=20080304T000000 ;;
-    gos) port_id=aethergos; game_id=UCUS98737; title='Ghost of Sparta'; releasedate=20101102T000000 ;;
+    coo) port_id=aethercoo; game_id=UCUS98653; eu_ids=UCES00842; title='Chains of Olympus'; releasedate=20080304T000000 ;;
+    gos) port_id=aethergos; game_id=UCUS98737; eu_ids='UCES01401 or UCES01473'; title='Ghost of Sparta'; releasedate=20101102T000000 ;;
     *) echo "Usage: $0 [coo|gos]" >&2; exit 2 ;;
 esac
 A=/work/pkg/$port_id
@@ -33,7 +33,7 @@ cp /work/repo/port/launcher/play.sh /work/repo/port/ui/RussoOne-Regular.ttf $A/
 if [ "$port_id" = aethercoo ]; then cp /work/repo/port/ui/logo.png "$A/"; fi
 cp /work/repo/port/launcher/{settings-default,controls,controls-knulli}.txt $A/setup/
 cp /work/repo/runtime/gles/roboto-LICENSE.txt $A/licenses/Roboto-Apache-2.0.txt
-cp /work/repo/port/setup/{setup.sh,translate.py,game.sh,executables.txt} $A/setup/
+cp /work/repo/port/setup/{setup.sh,translate.py,analyze.py,game.sh,executables.txt} $A/setup/
 cp /work/repo/port/setup/include/*.h $A/setup/include/
 cp /work/upstream/recomp/{allegrex,emitc,pspelf}.py /work/upstream/recomp/runtime_funcs.json $A/setup/recomp/
 printf '%s\n' "$game_id" >"$A/setup/game-id"
@@ -114,7 +114,7 @@ cp -L /usr/share/doc/libc6/copyright $A/licenses/LICENSE.ld-linux-aarch64.txt
 cp -L /usr/share/doc/libbinutils/copyright $A/licenses/LICENSE.bfd.txt
 cp -L /usr/share/doc/libsframe1/copyright $A/licenses/LICENSE.sframe.txt
 cp -L /usr/share/doc/libjansson4/copyright $A/licenses/LICENSE.jansson.txt
-echo "Put your own God of War: $title ISO (US version, $game_id) in this folder." >$A/gamedata/README.txt
+echo "Put your own God of War: $title ISO in this folder: the US version ($game_id), or the European one ($eu_ids, not yet tried on a European disc)." >$A/gamedata/README.txt
 cat >$A/textures/README.txt <<T
 HD textures (optional). Put a PPSSPP texture pack for $game_id here: its textures.ini and the folders next to it,
 or the whole $game_id folder. The next launch converts it, which takes a few minutes, and then starts the game.
@@ -130,7 +130,7 @@ if [ -f "/work/in/cover-$target.jpg" ]; then cp "/work/in/cover-$target.jpg" "$A
 # a real capture from the handheld, kept outside the repository: /work/in/screenshot-coo.jpg, 640x480; else the cover
 if [ -f "/work/in/screenshot-$target.jpg" ]; then cp "/work/in/screenshot-$target.jpg" "$A/screenshot.jpg"; else cp "$A/cover.jpg" "$A/screenshot.jpg"; fi
 desc="God of War: $title, as a native ARM64 port with OpenGL ES. The first launch builds the game from your own ISO."
-inst="Put your own God of War: $title ISO or CHD (US version, $game_id) in ports/$port_id/gamedata. The first launch builds the game on the handheld, which takes a few minutes."
+inst="Put your own God of War: $title ISO or CHD (US version $game_id, or European $eu_ids as a preview) in ports/$port_id/gamedata. The first launch builds the game on the handheld, which takes a few minutes."
 cat >"$A/port.json" <<J
 {
     "version": 4,
@@ -187,7 +187,7 @@ Source and issues: https://github.com/AeolusUX/ProjectAether
 | Hold R2 | Fast forward |
 | Select + Start | Close the game (hold for a second during a load) |
 M
-cat $A/setup/{translate.py,executables.txt,hot-functions.txt,game-id,"$game_id".recomp.json,recomp/*,include/*,include-gcc/*,include-tcc/*} $A/tools/bin/{cc1,tcc} | sha256sum | cut -c1-16 >$A/setup/CODE_VERSION
+cat $A/setup/{translate.py,analyze.py,executables.txt,hot-functions.txt,game-id,"$game_id".recomp.json,recomp/*,include/*,include-gcc/*,include-tcc/*} $A/tools/bin/{cc1,tcc} | sha256sum | cut -c1-16 >$A/setup/CODE_VERSION
 (cd $A && find . -type f ! -name VERSION | sort | xargs sha256sum | sha256sum | cut -c1-16 >/tmp/v && mv /tmp/v VERSION)
 chmod +x "/work/pkg/$launcher" $A/*.sh $A/setup/*.sh $A/setup-ui $A/hdpack $A/tools/bin/* $A/tools/lib/ld-linux-aarch64.so.1
 du -sh $A $A/*

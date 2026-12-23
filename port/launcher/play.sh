@@ -54,7 +54,7 @@ controls=setup/controls.txt
 [ "$CFW_NAME" = knulli ] && [ ! -e /var/run/ports_xbox_layout.flag ] && [ -f setup/controls-knulli.txt ] && controls=setup/controls-knulli.txt
 [ -f controls.txt ] && controls=controls.txt
 # with the glow off the picture is brightened; Ghost of Sparta gets a slightly greener lift, to match the colour its full glow gives
-[ "$game_id" = UCUS98737 ] && [ -z "${AETHER_LIFT:-}" ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"
+[ "$port_id" = aethergos ] && [ -z "${AETHER_LIFT:-}" ] && export BIFROST_LIFT="${BIFROST_LIFT:-1.40,1.52,1.49,0.94}"
 if [ -f test-switches.txt ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "${line%$'\r'}" in
@@ -78,7 +78,7 @@ stop_setup() {
   kill -KILL -- "-$1" 2>/dev/null
   kill "$guard" 2>/dev/null; wait "$guard" 2>/dev/null
 }
-iso=$(find_disc)
+iso=$(find_disc) && use_disc "$iso" && export AETHER_GAME_ID="$game_id"
 if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! cmp -s VERSION build/version ||
   [ "$(disc_stamp "$iso")" != "$(cat build/disc 2>/dev/null)" ]; then
   rm -f build/status
@@ -88,7 +88,8 @@ if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! c
   [ $ui = 3 ] && wait $pid
   if [ $ui = 2 ]; then stop_setup $pid; fi
   if [ $ui = 1 ] || [ $ui = 2 ] || ! cmp -s VERSION build/version; then exit 1; fi
-  iso=$(find_disc) || exit 1
+  iso=$(find_disc) && use_disc "$iso" || exit 1
+  export AETHER_GAME_ID="$game_id"
 fi
 # a PPSSPP texture pack in the textures folder: converted once, and again when it changes (only what changed)
 hd=textures

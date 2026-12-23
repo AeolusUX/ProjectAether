@@ -1414,7 +1414,7 @@ static GLuint snapshot(int ti, int x, int y, int w, int h) {
  *   the game uses its own textures. Either a .aether file, made from a PPSSPP texture pack by tools/hdpack (loads
  *   faster): a table of the pack's names (pack_hash, rt_gesoft) sorted by name, then ETC2 textures with all their
  *   levels; or the pack as it is: textures.ini and its .dds (DXT5) or .png files, also inside a folder named
- *   after the game (AETHER_GAME_ID, from the launcher: UCUS98653 or UCUS98737). See rt_hd_load.h.
+ *   after the game (AETHER_GAME_ID, from the launcher: the disc's release, US or European). See rt_hd_load.h.
  * The pack's textures stay loaded by their place in the pack, for all the game's textures of that name. A thread
  * reads what the game asks for; when nothing is asked for, it reads a .aether file through (as far as a quarter
  * of the memory), so the system keeps it in memory. A texture whose part of the file is in memory is there from

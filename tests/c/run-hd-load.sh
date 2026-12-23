@@ -6,7 +6,7 @@ d=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$d/../.." && pwd)
 command -v gcc >/dev/null && command -v python3 >/dev/null || { echo "skip hd_load: gcc or python3 missing"; exit 0; }
 o=$(mktemp -d); trap 'rm -rf "$o"' EXIT
 pt() { python3 "$repo/tests/hdpack/packtool.py" "$@"; }
-F=$o/f; mkdir -p "$F/raw/real" "$F/rawq" "$F/sel" "$F/nest/UCUS98737" "$F/nest2/UCUS98653" "$F/UCUS98653" "$F/noquick"
+F=$o/f; mkdir -p "$F/raw/real" "$F/rawq" "$F/sel" "$F/nest/UCUS98737" "$F/nest2/UCUS98653" "$F/nest3/UCES01401" "$F/UCUS98653" "$F/noquick"
 pt png "$F/raw/ok.png" 256 256 alpha
 pt png "$F/raw/k4.png" 4096 4096
 pt pnghead "$F/raw/big.png" 8192 8192
@@ -24,7 +24,7 @@ cp "$F/raw/textures.ini" "$F/nest/UCUS98737/"; cp "$F/raw/ok.png" "$F/nest/UCUS9
 grep -v '^hash' "$F/raw/textures.ini" >"$F/noquick/textures.ini"; cp "$F/raw/ok.png" "$F/noquick/"
 gcc -O2 -std=gnu11 -w -pthread "$repo/tools/hdpack/hdpack.c" -o "$o/hdpack" -lm || exit 1
 "$o/hdpack" "$F/rawq" "$F/p.aether" 512 2 >/dev/null 2>&1 || { echo "hdpack failed"; exit 1; }
-cp "$F/p.aether" "$F/cut.aether"; cp "$F/p.aether" "$F/sel/a.aether"; cp "$F/p.aether" "$F/sel/b.aether"; cp "$F/p.aether" "$F/nest2/UCUS98653/a.aether"
+cp "$F/p.aether" "$F/cut.aether"; cp "$F/p.aether" "$F/sel/a.aether"; cp "$F/p.aether" "$F/sel/b.aether"; cp "$F/p.aether" "$F/nest2/UCUS98653/a.aether"; cp "$F/p.aether" "$F/nest3/UCES01401/a.aether"
 python3 -c "
 import struct
 d=bytearray(open('$F/p.aether','rb').read())

@@ -8,6 +8,11 @@ full optimisation), the rest to cold_NN.c (compiled with tcc).
 translate.py --elf EBOOT.BIN --ghidra X.recomp.json --nids nids.tsv --hot hot.txt --recomp DIR --out DIR [--progress FILE]
              [--executables executables.txt]
 
+A European release (UCES00842, UCES01401, UCES01473) has another program than the US one the function map in --ghidra
+was exported from: its functions and jump tables are then found from the program itself, as upstream's recomp.py
+does for them since v1.6.0 (auto_analyze), and its coroutine switch by its code (detect_co_switch). --auto-analyze
+does that for any program, for tests.
+
 A runtime hook in KNOWN_ONLY (one that writes the game's memory where it expects a given object) goes into the
 translation only for a program whose SHA-256 is listed for this game in --executables; any other program of the
 same game is translated without it, as the game's own code. The SHA-256 and which hooks went in are written to
@@ -26,13 +31,16 @@ for a in ("elf", "ghidra", "nids", "hot", "recomp", "out"):
     ap.add_argument("--" + a, required=True)
 ap.add_argument("--progress")
 ap.add_argument("--executables")
-ap.add_argument("--game-id", choices=("UCUS98653", "UCUS98737"), default="UCUS98653")
+ap.add_argument("--game-id", choices=("UCUS98653", "UCES00842", "UCUS98737", "UCES01401", "UCES01473"), default="UCUS98653")
+ap.add_argument("--auto-analyze", action="store_true", help="find the functions from the program, without --ghidra's map")
 ap.add_argument("--base", default="0x08804000")
 ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
 args = ap.parse_args()
 sys.path.insert(0, args.recomp)
+sys.path.insert(1, str(Path(__file__).resolve().parent))  # analyze.py, from this package
 import emitc  # noqa: E402
 from allegrex import BRANCH, CALL, JALR, JR, JUMP, TRAP, decode  # noqa: E402
+from analyze import auto_analyze, detect_co_switch  # noqa: E402  (next to this file)
 from emitc import FuncInfo, Program, emit_function  # noqa: E402
 from pspelf import PspModule  # noqa: E402
 
@@ -65,20 +73,39 @@ mod.load(base)
 g = json.loads(Path(args.ghidra).read_text(encoding="utf-8"))
 delta = base - int(g["image_base"], 16)
 text = mod.section(".text")
-if text.size != int(g["text"][1], 16) - int(g["text"][0], 16) + 1:
-    sys.exit("This game's program is not the one this port was made for.")
 t_lo, t_hi = base + text.addr, base + text.addr + text.size
+# the map fits only the program it was exported from (the US one): another program's functions come from itself
+auto = args.auto_analyze or text.size != int(g["text"][1], 16) - int(g["text"][0], 16) + 1
+if auto and args.game_id.startswith("UCUS") and not args.auto_analyze:
+    sys.exit("This game's program is not the one this port was made for.")
 nids = {}
 for line in Path(args.nids).read_text(encoding="utf-8").splitlines():
     f = line.split("\t")
     if len(f) >= 2:
         nids[int(f[0], 16)] = f[1]
 stubs = {i.stub: (i.nid, i.library, nids.get(i.nid, f"{i.library}_{i.nid:08X}")) for i in mod.imports()}
-jumptables = {int(j["at"], 16) + delta: [int(t, 16) + delta for t in j["targets"]] for j in g["jumptables"]}
-ranges = {int(f["addr"], 16) + delta: f for f in g["functions"]}
+if auto:
+    print(f"translate: {args.game_id}: finding the functions from the program itself, without the function map", flush=True)
+    entries, jumptables = auto_analyze(mod)
+    # ranges: entry -> name and its (first, last) instruction addresses; the control-flow walk in build() adds the rest
+    ranges = {e: {"name": f"FUN_{e - base:08x}", "ranges": [(e, e)]} for e in entries}
+    print(f"translate: {len(ranges)} functions and {len(jumptables)} jump tables found", flush=True)
+else:
+    jumptables = {int(j["at"], 16) + delta: [int(t, 16) + delta for t in j["targets"]] for j in g["jumptables"]}
+    ranges = {int(f["addr"], 16) + delta: {"name": f["name"], "ranges": [(int(lo, 16) + delta, int(hi, 16) + delta) for lo, hi in f["ranges"]]}
+              for f in g["functions"]}
 rt_cfg = json.loads((Path(args.recomp) / "runtime_funcs.json").read_text(encoding="utf-8"))
 game_id = args.game_id
-runtime_funcs = {int(a, 16): call for a, call in rt_cfg[game_id].items()}
+if game_id in rt_cfg:
+    runtime_funcs = {int(a, 16): call for a, call in rt_cfg[game_id].items()}
+else:
+    # a release runtime_funcs.json doesn't list: the game's coroutine switch, found by its code, is the runtime's
+    co = detect_co_switch(mod)
+    if co is None:
+        sys.exit(f"{game_id}: the game's coroutine switch was not found in its program")
+    co_pc, swap_slot, cur_slot = co
+    runtime_funcs = {co_pc: f"rt_co_switch(c, 0x{swap_slot:08X}u, 0x{cur_slot:08X}u)"}
+    print(f"translate: {game_id}: coroutine switch at 0x{co_pc:08X} (slots 0x{swap_slot:08X}, 0x{cur_slot:08X})", flush=True)
 # hooks that read and write the game's objects at fixed places: only for a program they were checked against
 KNOWN_ONLY = ("rt_gos_advance_controller(",)
 
@@ -119,7 +146,7 @@ def build(e):
     f = ranges[e]
     addrs = set()
     for lo, hi in f["ranges"]:
-        addrs.update(range(int(lo, 16) + delta, int(hi, 16) + delta + 1, 4))
+        addrs.update(range(lo, hi + 1, 4))
     insns = {pc: decode(mod.u32(pc), pc) for pc in sorted(addrs)}
     body, work, seen = set(addrs), [e], set()
     while work:
@@ -166,8 +193,15 @@ def put(name, s):
     tmp.replace(out / name)
 
 
+_order = sorted(ranges)
+_next = {e: (_order[k + 1] if k + 1 < len(_order) else t_hi) for k, e in enumerate(_order)}
+
+
 def size(e):
-    return sum(int(hi, 16) - int(lo, 16) for lo, hi in ranges[e]["ranges"])
+    """for sharing the work out: the exported ranges, or for found functions the way to the next one (at most 64 KB)"""
+    if auto:
+        return min(_next[e] - e, 0x10000)
+    return sum(hi - lo for lo, hi in ranges[e]["ranges"])
 
 
 def share(entries, n):

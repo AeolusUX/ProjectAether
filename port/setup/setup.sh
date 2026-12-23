@@ -47,11 +47,19 @@ if [ -z "$iso" ]; then
   shopt -s nullglob nocaseglob
   images=(gamedata/*.iso gamedata/*.chd)
   cso=(gamedata/*.cso)
-  [ ${#images[@]} -gt 0 ] && fail "Expected the US version of $game_title ($game_id)."
+  [ ${#images[@]} -gt 0 ] && fail "Expected the $(game_releases) version of $game_title."
   [ ${#cso[@]} -gt 0 ] && fail "CSO files do not work yet. Please convert yours to ISO."
-  fail "Put your $game_title ISO (US) in ports/$port_id/gamedata."
+  fail "Put your $game_title ISO (US or European) in ports/$port_id/gamedata."
 fi
-say "game: $iso"
+use_disc "$iso" || fail "The ISO could not be read. Is it damaged?"
+say "game: $iso ($game_id, $(game_region "$game_id"))"
+# a release other than the package's own (the European ones) has no function map or hot list made for it here:
+# translate.py finds its functions from the program itself, and every function is built the fast way
+ghidra="setup/$package_id.recomp.json" hot=setup/hot-functions.txt
+if [ "$game_id" != "$package_id" ]; then
+  hot=/dev/null
+  say "$(game_region "$game_id") release: its functions are found from its own program (preview, see docs/regions.md)"
+fi
 [ $gnu_xargs = 1 ] || say "xargs has no -d: building with the shell's own job pool"
 
 # from here on the game in build/ is not a finished one: the version is written again at the very end
@@ -114,14 +122,14 @@ if [ -f "$B/compiled" ] && { [ ! -f "$B/translated" ] || ! objects_ok; }; then
   rm -f "$B/compiled" || fail "The build folder cannot be changed. Is the card read-only?"
 fi
 jobs=3
-if [ "$game_id" = UCUS98737 ]; then jobs=2; fi
+if [ "$port_id" = aethergos ]; then jobs=2; fi
 if [ ! -f "$B/compiled" ]; then
   if [ ! -f "$B/translated" ]; then
     status 2 "Reading the game's program"
     tool gow_disc --disc "$iso" --decrypt-eboot "$B/${game_id}_EBOOT.BIN" || fail "The ISO could not be read. Is it damaged?"
     : >"$B/translate.progress"
-    python3 -I setup/translate.py --elf "$B/${game_id}_EBOOT.BIN" --game-id "$game_id" --ghidra "setup/$game_id.recomp.json" \
-      --nids setup/psp_nids.tsv --hot setup/hot-functions.txt --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" --jobs "$jobs" \
+    python3 -I setup/translate.py --elf "$B/${game_id}_EBOOT.BIN" --game-id "$game_id" --ghidra "$ghidra" \
+      --nids setup/psp_nids.tsv --hot "$hot" --recomp setup/recomp --out "$B/src" --progress "$B/translate.progress" --jobs "$jobs" \
       --executables setup/executables.txt &
     follow "Translating the game" 3 30 $total_files cat "$B/translate.progress" || fail "Translating the game failed."
     [ -s "$B/src/executable.txt" ] && say "program: $(head -n 1 "$B/src/executable.txt")" &&

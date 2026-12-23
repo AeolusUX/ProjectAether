@@ -1,33 +1,65 @@
 # shellcheck shell=bash
 # Shared by play.sh and setup.sh, from the package root.
-game_id=UCUS98653
+# package_id: the release the package is made for (setup/game-id), whose function map and hot list it carries.
+# game_ids: the releases it plays, the package's own first. game_id: the one being played, set from the disc found
+# (use_disc); until then the package's own.
+package_id=UCUS98653
 game_title='Chains of Olympus'
 port_id=aethercoo
 if [ -f setup/game-id ]; then
-  read -r game_id <setup/game-id
+  read -r package_id <setup/game-id
 fi
-case "$game_id" in
-  UCUS98653) ;;
-  UCUS98737) game_title='Ghost of Sparta'; port_id=aethergos ;;
+case "$package_id" in
+  UCUS98653) game_ids=(UCUS98653 UCES00842) ;;
+  UCUS98737) game_title='Ghost of Sparta'; port_id=aethergos; game_ids=(UCUS98737 UCES01401 UCES01473) ;;
   *) return 1 ;;
 esac
+game_id=$package_id
+
+# the release a game ID names, for the player's messages
+game_region() {
+  case "$1" in
+    UCUS*) echo US ;;
+    UCES*) echo European ;;
+    *) echo "$1" ;;
+  esac
+}
+# the releases this package plays, for the player's messages: "US (UCUS98737) or European (UCES01401, UCES01473)"
+game_releases() {
+  local id us='' eu='' s=''
+  for id in "${game_ids[@]}"; do case "$id" in UCUS*) us+="${us:+, }$id" ;; *) eu+="${eu:+, }$id" ;; esac; done
+  [ -z "$us" ] || s="US ($us)"
+  [ -z "$eu" ] || s="${s:+$s or }European ($eu)"
+  printf '%s\n' "$s"
+}
 
 disc_tool() {
   local dir="$PWD/tools"
   "$dir/lib/ld-linux-aarch64.so.1" --library-path "$dir/lib" "$dir/bin/gow_disc" "$@"
 }
 
+# the disc file of a release this package plays; of several, the earliest in game_ids (the US one first)
 find_disc() (
   shopt -s nullglob nocaseglob
-  local file
+  local file id best='' rank best_rank=${#game_ids[@]} i
   for file in gamedata/*.iso gamedata/*.chd; do
-    if [ "$(disc_tool --disc "$file" --id 2>/dev/null)" = "$game_id" ]; then
-      printf '%s\n' "$file"
-      return 0
-    fi
+    id=$(disc_tool --disc "$file" --id 2>/dev/null) || continue
+    rank=
+    for i in "${!game_ids[@]}"; do [ "${game_ids[$i]}" = "$id" ] && rank=$i; done
+    if [ -n "$rank" ] && [ "$rank" -lt "$best_rank" ]; then best=$file; best_rank=$rank; fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
+)
+# use_disc FILE: game_id becomes the release on that disc (one of game_ids)
+use_disc() {
+  local id i
+  id=$(disc_tool --disc "$1" --id 2>/dev/null) || return 1
+  for i in "${game_ids[@]}"; do
+    if [ "$i" = "$id" ]; then game_id=$id; return 0; fi
   done
   return 1
-)
+}
 
 # what the game in build/ was translated from: the disc file's name, size and time. A different disc (another
 # dump, another revision of the game) is translated again, because the translation and its hooks depend on it.

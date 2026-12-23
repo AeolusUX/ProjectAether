@@ -301,7 +301,13 @@ int main(int argc, char **argv) {
     HdPack s3; hd_pack_init(&s3);
     CHECK("select: not for CoO, whose folder is not there", !hd_pack_open(&s3, path, "UCUS98653", used, sizeof used));
     HdPack s4; hd_pack_init(&s4);
-    CHECK("select: not for any other id", !hd_pack_open(&s4, path, "UCES00842", used, sizeof used));
+    CHECK("select: not for an id the ports don't play", !hd_pack_open(&s4, path, "ULUS10000", used, sizeof used));
+    HdPack s4e; hd_pack_init(&s4e);
+    snprintf(path, sizeof path, "%s/nest3", F);
+    CHECK("select: the European GoS's folder inside, for UCES01401", hd_pack_open(&s4e, path, "UCES01401", used, sizeof used) == 1 && strstr(used, "/nest3/UCES01401/a.aether"));
+    HdPack s4f; hd_pack_init(&s4f);
+    CHECK("select: not the European GoS's folder for v1.01 (UCES01473)", !hd_pack_open(&s4f, path, "UCES01473", used, sizeof used));
+    snprintf(path, sizeof path, "%s/nest", F);
     HdPack s5; hd_pack_init(&s5);
     snprintf(path, sizeof path, "%s/UCUS98653", F);
     CHECK("select: a folder named after the game is not looked in twice", !hd_pack_open(&s5, path, "UCUS98653", used, sizeof used) && !strstr(used, "UCUS98653/UCUS98653"));
