@@ -23,6 +23,10 @@ You need a PC with Docker, a gow-psp-recomp checkout and the prebuilt upstream l
 
 `port/ui/make-logo.ps1` draws the first-launch logo with a game's name under it.
 
+## VFPU instructions
+
+Upstream's emitter turns every VFPU instruction into a call to the runtime's interpreter (`rt_vfpu`), which decodes it again each time it runs. `port/setup/vfpu_aot.py` writes the common ones out as C when the game is translated: loads and stores, moves, prefixes, the vector and matrix arithmetic, `vcmp` and `vcmov`. While no prefix is pending they do the same arithmetic in the same order as the interpreter; a pending prefix, and every instruction it doesn't handle, still goes to `rt_vfpu`. `translate.py --vfpu-interp` translates the old way, for A/B tests. `tests/c/run-vfpu-aot.sh` runs every form both ways from random states (gcc -O1, -O0, tcc and the sanitizers) and compares the results bit for bit, with any two NaNs counted as the same.
+
 ## Display and controls on other firmwares
 
 `play.sh` uses `lib/fbdev/libSDL3.so.0` when there is a `/dev/fb0` and no connected KMS/DRM display, as on KNULLI's H700 and A133 builds and on muOS, and writes which one it chose to the first line of `play.log`. `AETHER_FBDEV=1` or `0` decides it instead.

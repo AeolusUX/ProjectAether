@@ -10,7 +10,7 @@ command -v python3 >/dev/null || { echo "skip test-translate-regional: python3 i
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/setup/recomp" "$W/out"
-cp "$REPO/port/setup/translate.py" "$REPO/port/setup/analyze.py" "$REPO/port/setup/executables.txt" "$W/setup/"
+cp "$REPO/port/setup/translate.py" "$REPO/port/setup/analyze.py" "$REPO/port/setup/vfpu_aot.py" "$REPO/port/setup/executables.txt" "$W/setup/"
 cp "$U/recomp/allegrex.py" "$U/recomp/emitc.py" "$U/recomp/runtime_funcs.json" "$W/setup/recomp/"
 want=$(python3 -I "$REPO/tests/port/regional_fixture.py" "$W/setup/recomp" "$W/EBOOT.BIN")
 # a function map of another program: its .text is another size

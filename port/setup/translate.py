@@ -32,6 +32,7 @@ for a in ("elf", "ghidra", "nids", "hot", "recomp", "out"):
 ap.add_argument("--progress")
 ap.add_argument("--executables")
 ap.add_argument("--game-id", choices=("UCUS98653", "UCES00842", "UCUS98737", "UCES01401", "UCES01473"), default="UCUS98653")
+ap.add_argument("--vfpu-interp", action="store_true", help="every VFPU instruction through the runtime's interpreter, as upstream")
 ap.add_argument("--auto-analyze", action="store_true", help="find the functions from the program, without --ghidra's map")
 ap.add_argument("--base", default="0x08804000")
 ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
@@ -41,6 +42,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parent))  # analyze.py, from thi
 import emitc  # noqa: E402
 from allegrex import BRANCH, CALL, JALR, JR, JUMP, TRAP, decode  # noqa: E402
 from analyze import auto_analyze, detect_co_switch  # noqa: E402  (next to this file)
+import vfpu_aot  # noqa: E402  (next to this file)
 from emitc import FuncInfo, Program, emit_function  # noqa: E402
 from pspelf import PspModule  # noqa: E402
 
@@ -52,6 +54,8 @@ _simple, _cache = emitc.simple, {}
 
 
 def simple(i):
+    if i.op == "vfpu" and VFPU_AOT:  # written out as C here, instead of upstream's call to the interpreter
+        return vfpu_aot.emit(i.word, i.pc)
     s = _cache.get(i.word)
     if s is None:
         s = _simple(i)
@@ -61,6 +65,7 @@ def simple(i):
 
 
 emitc.simple = simple
+VFPU_AOT = not args.vfpu_interp
 
 base = int(args.base, 16)
 out = Path(args.out)
@@ -219,7 +224,7 @@ jobs = [(f"hot_{k:02d}.c", f) for k, f in enumerate(share(hot, HOT_FILES))]
 jobs += [(f"cold_{k:02d}.c", f) for k, f in enumerate(share(set(ranges) - hot, COLD_FILES))]
 jobs.sort(key=lambda j: -sum(map(size, j[1])))
 
-put("funcs.h", "#pragma once\n#include \"psp_rt.h\"\n" + "".join(f"void f_{e:08X}(RtCtx *c);\n" for e in sorted(ranges))
+put("funcs.h", "#pragma once\n#include \"psp_rt.h\"\n" + vfpu_aot.DEFINES + "".join(f"void f_{e:08X}(RtCtx *c);\n" for e in sorted(ranges))
     + "".join(f"void f_{s:08X}(RtCtx *c);\n" for s in sorted(stubs)))
 put("stubs.c", "#include \"funcs.h\"\n\n" + "".join(
     f"void f_{s:08X}(RtCtx *c) {{ rt_hle(c, 0x{nid:08X}u, \"{lib}\", \"{name}\"); }}\n" for s, (nid, lib, name) in sorted(stubs.items())))
