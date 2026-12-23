@@ -23,9 +23,13 @@ rain=off
 # The texture pack in the textures folder, if there is one: on or off
 hd_textures=off
 
-# 480x272: the PSP's own. 640x363: sharper, but slower
+# 480x272: the PSP's own. 640x363 or 720x405: sharper, but slower. 720x405 fills a 16:9 picture
 # 1024x580 or 1280x725: smoother edges too, but much slower
 resolution=480x272
+
+# The most frames a second: 30, or 60. At 60 the game falls back to a steady 30 (then 20) where the
+# handheld is too slow, so it only helps on a fast one. Ghost of Sparta from a disc without the Vortex fix stays at 30
+frame_rate=30
 
 # sharp, or smooth: softer pixel edges
 picture=sharp

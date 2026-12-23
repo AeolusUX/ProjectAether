@@ -405,12 +405,13 @@ static void menu_draw(const PxWindow *w) {
         void *own = SDL_LoadFile("RussoOne-Regular.ttf", NULL);  /* kept: the font is read from it */
         if (!(own && stbtt_InitFont(&mp.f, own, 0)) && !stbtt_InitFont(&mp.f, osd_font, 0)) { broken = 1; return; }
         k = (float)win_w / 640 < (float)win_h / 480 ? (float)win_w / 640 : (float)win_h / 480;
-        mp.w = (int)(460 * k); mp.h = (int)((float)(106 + 25 * MENU_ROWS) * k);
+        /* the main page's rows are 24 high, so that its 15 rows fit a 480-row screen; the other pages' are 30 */
+        mp.w = (int)(460 * k); mp.h = (int)((float)(106 + (24 * MENU_ROWS > 30 * MENU_DETAIL_ROWS ? 24 * MENU_ROWS : 30 * MENU_DETAIL_ROWS)) * k);
         mp.px = malloc((size_t)mp.w * (size_t)mp.h * 4);
         if (!mp.px || mp.w < 1) { broken = 1; return; }
         glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex); glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, mp.w, mp.h);
     } else glBindTexture(GL_TEXTURE_2D, tex);
-    const int row_height = m.grouped ? 25 : 30;
+    const int row_height = m.grouped ? 24 : 30;
     const int high = (int)((float)(106 + row_height * m.rows) * k), edge = k < 1 ? 1 : (int)(2 * k);
     if (version != drawn) {
         menu_fill(0, 0, mp.w, high, RGB(120, 110, 200));

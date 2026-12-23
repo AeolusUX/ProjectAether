@@ -1,6 +1,6 @@
 /* the settings menu over the paused game: rt_host.c fills it in, the window's thread (gl_proxy.c) draws it */
 #pragma once
-enum { MENU_ROWS = 14, MENU_DETAIL_ROWS = 9 };
+enum { MENU_ROWS = 15, MENU_DETAIL_ROWS = 9 };
 enum { MENU_ITEM, MENU_HEADING, MENU_DISABLED };
 typedef struct {
     int open, rows, sel, grouped;

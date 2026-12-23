@@ -57,7 +57,7 @@ Press **FN**, or **L2 + R2**, in the game to open the settings menu. The game pa
 | Medium | Blur and a lighter glow |
 | High | Everything the game draws, including shadows |
 
-The menu also has the resolution, picture filter, screen shape, volume, button layout and a frame rate display. Every setting is listed in [docs/settings.md](docs/settings.md).
+The menu also has the resolution, a 30 or 60 FPS cap, picture filter, screen shape, volume, button layout and a frame rate display. Every setting is listed in [docs/settings.md](docs/settings.md).
 
 ## HD textures
 

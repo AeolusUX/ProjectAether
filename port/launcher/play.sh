@@ -91,6 +91,12 @@ if [ -z "$iso" ] || [ ! -s build/image.bin ] || [ ! -x "build/$port_id" ] || ! c
   iso=$(find_disc) && use_disc "$iso" || exit 1
   export AETHER_GAME_ID="$game_id"
 fi
+# Ghost of Sparta without the Vortex fix (a program it was not checked against, as a European one): frame_rate=60
+# stays at 30 there, as the Vortex's timeline does not move at 60 (docs/regions.md)
+only30=
+if [ "$port_id" = aethergos ] && ! grep -q 'rt_gos_advance_controller' build/executable 2>/dev/null; then
+  only30=vortex
+fi
 # a PPSSPP texture pack in the textures folder: converted once, and again when it changes (only what changed)
 hd=textures
 for d in textures "textures/$game_id"; do
@@ -112,6 +118,7 @@ done
 [ -f play.log ] && mv -f play.log play.log.old
 : >play.log
 echo "launcher: display $display, controls $controls${CFW_NAME:+, firmware $CFW_NAME}${DEVICE_NAME:+, device $DEVICE_NAME}" >>play.log
+[ -z "$only30" ] || echo "launcher: no Vortex fix for this Ghost of Sparta program, so the frame rate stays at 30" >>play.log
 gpu=/sys/class/devfreq/ff400000.gpu
 gpu_original_min=
 game_pid=
@@ -161,12 +168,12 @@ if grep -qax 'rockchip,rk3326-r36s-linux' <(tr '\0' '\n' </proc/device-tree/comp
   fi
 fi
 [ -z "$stop_status" ] || exit "$stop_status"
-# The launcher's own: the tested threads and timing, the settings file, the texture pack it chose (AETHER_HD too,
+# The launcher's own: the tested threads and timing, the settings file, whether 60 fps is allowed, the texture pack it chose (AETHER_HD too,
 # which the game reads first, so that one left in the environment cannot point it elsewhere) and the game's
 # identity above. The player's choices are in settings.txt; AETHER_OSD or BIFROST_OSD and AETHER_LIFT or
 # BIFROST_LIFT from the environment go over it (docs/settings.md).
 BIFROST_GE_THREAD=1 BIFROST_GL_THREAD=1 BIFROST_MULTITEX=1 BIFROST_PRESENT_THREAD=1 BIFROST_FLIP_VBLANKS=auto \
-BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 AETHER_HD=$hd BIFROST_HD=$hd "./build/$port_id" --disc "$iso" --image build/image.bin --ms0 save \
+BIFROST_SETTINGS=settings.txt BIFROST_AUDIO_STRETCH=1 AETHER_30_ONLY=$only30 AETHER_HD=$hd BIFROST_HD=$hd "./build/$port_id" --disc "$iso" --image build/image.bin --ms0 save \
   --boot --window --fullscreen --scale 1 --nearest --renderer gpu --controls "$controls" $BIFROST_TEST_ARGS 9>&- >>play.log 2>&1 &
 game_pid=$!
 if [ -n "$stop_status" ]; then stop_game "$stop_status"; fi

@@ -3,7 +3,8 @@
 #include <stdio.h>
 #include "rt_settings_parse.h"
 
-static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off", "subtle", "full" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "1024x580", "1280x725" },
+static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off", "subtle", "full" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "720x405", "1024x580", "1280x725" },
+    *const o_rate[] = { "30", "60" },
     *const o_volume[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
     *const o_btn[] = { "bottom", "right", "left", "top", "l1", "r1", "l2", "r2", "l3", "r3" };
 
@@ -37,12 +38,14 @@ int main(void) {
     CHECK("volume: above 100, below 0, fractions, trailing text or nothing are refused (they were taken)",
           st_value(ST_VOLUME, o_volume, 11, "150") < 0 && st_value(ST_VOLUME, o_volume, 11, "-5") < 0 && st_value(ST_VOLUME, o_volume, 11, "55x") < 0 &&
           st_value(ST_VOLUME, o_volume, 11, "5.5") < 0 && st_value(ST_VOLUME, o_volume, 11, "") < 0 && st_value(ST_VOLUME, o_volume, 11, "1000") < 0);
-    CHECK("plain lists: only their own values", st_value(ST_PLAIN, o_res, 4, "1024x580") == 2 && st_value(ST_PLAIN, o_res, 4, "800x600") < 0 &&
+    CHECK("plain lists: only their own values", st_value(ST_PLAIN, o_res, 5, "1024x580") == 3 && st_value(ST_PLAIN, o_res, 5, "720x405") == 2 &&
+          st_value(ST_PLAIN, o_res, 5, "800x600") < 0 && st_value(ST_PLAIN, o_res, 5, "720x408") < 0 &&
+          st_value(ST_PLAIN, o_rate, 2, "60") == 1 && st_value(ST_PLAIN, o_rate, 2, "30") == 0 && st_value(ST_PLAIN, o_rate, 2, "45") < 0 &&
           st_value(ST_PLAIN, o_btn, 10, "r3") == 9 && st_value(ST_PLAIN, o_btn, 10, "1") < 0);
 
     /* what save_settings writes (name=option) reads back as the same option, for every option of every list */
     struct { const char *const *o; int n, kind; } lists[] = { { o_onoff, 2, ST_ONOFF }, { o_glow, 3, ST_GLOW }, { o_picture, 2, ST_PLAIN }, { o_screen, 2, ST_PLAIN },
-        { o_smoke, 2, ST_PLAIN }, { o_res, 4, ST_PLAIN }, { o_volume, 11, ST_VOLUME }, { o_btn, 10, ST_PLAIN } };
+        { o_smoke, 2, ST_PLAIN }, { o_res, 5, ST_PLAIN }, { o_rate, 2, ST_PLAIN }, { o_volume, 11, ST_VOLUME }, { o_btn, 10, ST_PLAIN } };
     int same = 1;
     for (size_t l = 0; l < sizeof lists / sizeof *lists; l++)
         for (int i = 0; i < lists[l].n; i++) {

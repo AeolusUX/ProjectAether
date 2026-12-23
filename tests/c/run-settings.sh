@@ -9,7 +9,7 @@ st=0
 gcc -std=gnu11 -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -I "$repo/runtime/gles" "$d/test_settings.c" -o "$o/t" || exit 1
 "$o/t" || st=1
 h=$repo/runtime/gles/rt_host.c
-for l in 'static const char \*const o_onoff\[\]' '    \*const o_volume\[\]' '    \*const o_btn\[\]'; do
+for l in 'static const char \*const o_onoff\[\]' '    \*const o_rate\[\]' '    \*const o_volume\[\]' '    \*const o_btn\[\]'; do
   a=$(grep -m1 "^$l" "$h"); b=$(grep -m1 "^$l" "$d/test_settings.c")
   if [ -n "$a" ] && [ "$a" = "$b" ]; then echo "ok   rt_host.c has the same option list: ${l//\\/}"; else echo "FAIL rt_host.c's option list differs: ${l//\\/}"; st=1; fi
 done

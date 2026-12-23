@@ -13,6 +13,7 @@
 #include "rt_ge.h"
 #include "rt_host.h"
 #include "rt_kernel.h"
+#include "rt_pace.h"
 #include "bifrost_timeline.h"
 #include "bifrost_runinfo.h"
 /* BIFROST_GE_THREAD (rt_gpu_gles.c): lists are queued for the drawing thread */
@@ -117,6 +118,8 @@ static void hle_DisplaySetMode(RtCtx *c) { RET(0); }
  * itself; like PPSSPP's ForceMax60FPS compat flag (set for these games), a flip to a new
  * framebuffer that comes early delays the calling thread until the next frame slot. */
 static uint64_t g_next_flip;
+/* frame_rate=60 in the settings (rt_host.c): with BIFROST_FLIP_VBLANKS=auto the cap is 60 fps instead of 30 */
+volatile int bifrost_fps60;
 static int g_flip_every, g_flip_auto, g_frameskip = -1;
 static uint64_t g_flip_from;  /* BIFROST_FLIP_FROM: the first frame BIFROST_FLIP_VBLANKS applies to (tests) */
 static void read_settings(void) {
@@ -133,6 +136,7 @@ static void read_settings(void) {
 void bifrost_effective_display(FILE *f) {
     if (g_frameskip < 0) read_settings();
     if (g_flip_auto) fprintf(f, "flip_vblanks=auto\n"); else fprintf(f, "flip_vblanks=%d\n", g_flip_every);
+    fprintf(f, "frame_rate=%d\n", bifrost_fps60 ? 60 : 30);
     fprintf(f, "flip_from=%llu\nframeskip=%d\nfast_forward=%u\n", (unsigned long long)g_flip_from, g_frameskip, rt_fast_forward);
 }
 static void hle_DisplaySetFrameBuf(RtCtx *c) {
@@ -216,7 +220,7 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
          * so it keeps its speed and draws half the frames. */
         uint64_t nv = g_frames >= g_flip_from ? (uint64_t)g_flip_every : 1;
         if (g_flip_auto && g_frames >= g_flip_from) {
-            /* auto: 30 fps, and a frame the host was late with covers 3 or 4 vblanks, as on the PSP when
+            /* auto: 30 fps (60 with frame_rate=60), and a frame the host was late with covers more vblanks, as on the PSP when
              * its GE was late: the game keeps its speed and loses frames instead. A long stall (a level
              * load) is not caught up. */
             /* How late this flip is against its own slot (g_next_flip, up to which the game waits below). The
@@ -233,59 +237,30 @@ static void hle_DisplaySetFrameBuf(RtCtx *c) {
                 l_real = real; l_now = now;
             } else debt = bifrost_host_late_us(now) - (int64_t)wait;
             const int64_t slack = -debt;  /* how early the frame was ready for its slot */
-            if (debt < 0) debt = 0;
-            if (debt > 3 * (int64_t)VBLANK_US) debt = 3 * (int64_t)VBLANK_US;
             /* A movie plays at a steady 30 fps: a longer frame would have to decode two or three of its
              * pictures, come late for that, and so cause the next longer one. */
             extern uint64_t bifrost_movie_pictures;
             static uint64_t m_seen, m_now;
             if (bifrost_movie_pictures != m_seen) { m_seen = bifrost_movie_pictures; m_now = now; }
             const int movie = m_seen && now - m_now < 200000;
-            if (movie) debt = 0;
             /* A few frames a little late: the game runs up to 4% slower for that moment, which nobody sees and the
              * sound follows, where longer frames would soon bring the steady 20 below. Scenes that are really
              * too heavy use that up within a few frames. BIFROST_FORGIVE=percent; 0: never. */
-            static int64_t credit, pct = -1;
-            static uint64_t c_now;
-            static int steady;
+            static int64_t pct = -1;
             if (pct < 0) { const char *e = getenv("BIFROST_FORGIVE"); pct = e ? atoi(e) : 4; }
-            credit += (int64_t)(now - c_now) * pct / 100;
-            c_now = now;
-            if (credit > 160000) credit = 160000;
-            if (!old && !steady && debt >= (int64_t)VBLANK_US / 2 && credit > 0) {
-                extern void bifrost_host_forgive(int64_t us);
-                const int64_t give = debt < credit ? debt : credit;
-                bifrost_host_forgive(give);
-                credit -= give;
-                debt -= give;
-            }
-            if (old) nv = 2 + (debt >= (int64_t)VBLANK_US) + (debt >= 2 * (int64_t)VBLANK_US);
-            else nv = 2 + (debt >= (int64_t)VBLANK_US / 2) + (debt >= (int64_t)VBLANK_US * 3 / 2);
-            /* Scenes too heavy for 30 fps settle at a steady 20 (what the game itself keeps on a PSP in its big
-             * fights) instead of mixing frames of 33, 50 and 67 ms: with 4 of the last 12 frames late every
-             * frame gets 3 vblanks, until they have been ready in time for 30 fps for a while. When 30 fps
-             * then fails again soon, the next try comes later. Within 6 s of a movie 8 such frames are enough:
-             * the camera move after the intro has a second of heavy blur, and stayed at 20 fps for as long
-             * again. (In fights that made the pace less steady.) BIFROST_PACE_MIX=1: the mix. */
-            static int mix = -1, run, need = 24, since = 1000;
-            static uint32_t lates;
+            /* Scenes too heavy for the cap settle at a steady 20 (what the game itself keeps on a PSP in its big
+             * fights; at 60, a steady 30 first) instead of mixing frames of 33, 50 and 67 ms: see rt_pace.h. The
+             * camera move after the intro has a second of heavy blur, and stayed at 20 fps for as long again. (In
+             * fights that made the pace less steady.) BIFROST_PACE_MIX=1: the mix. */
+            static int mix = -1;
             if (mix < 0) mix = old || getenv("BIFROST_PACE_MIX") != NULL;
-            if (mix || movie) { steady = 0; lates = 0; }
-            else if (!steady) {
-                lates = lates << 1 | (nv > 2);
-                since++;
-                if (__builtin_popcount(lates & 0xFFF) >= 4) {
-                    steady = 1;
-                    run = 0;
-                    need = since < 90 ? (need < 384 ? need * 2 : 384) : 24;
-                }
-            } else {
-                if (slack >= (int64_t)VBLANK_US + 2000) run++;
-                else run = run > 4 ? run - 4 : 0;
-                if (run >= (need == 24 && m_seen && now - m_now < 6000000 ? 8 : need)) { steady = 0; lates = 0; since = 0; }
-            }
-            if (steady && nv < 3) nv = 3;
-            if (bifrost_fast_forward && !movie) nv = 4;
+            static RtPace pace = RT_PACE_INIT;
+            static int said = -1;
+            if (said != bifrost_fps60) { said = bifrost_fps60; rt_log("[display] frame rate cap %d at frame %llu\n", said ? 60 : 30, (unsigned long long)g_frames); }
+            int64_t give = 0;
+            nv = (uint64_t)rt_pace_vblanks(&pace, bifrost_fps60 ? 1 : 2, now, &debt, slack, (int64_t)VBLANK_US, pct, old, mix, movie,
+                                           m_seen && now - m_now < 6000000, bifrost_fast_forward, &give);
+            if (give) { extern void bifrost_host_forgive(int64_t us); bifrost_host_forgive(give); }
         }
         {
             /* BIFROST_FLIP_PLAN=perf.csv (tests): the frame lengths of that session, so that a replay of its input

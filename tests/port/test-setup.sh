@@ -174,6 +174,7 @@ check "play.sh runs the setup when the disc record differs" grep -q 'disc_stamp 
 t_begin "launcher-owned"
 check "play.sh gives the game its texture pack as AETHER_HD too (read first)" grep -q 'AETHER_HD=\$hd BIFROST_HD=\$hd' "$REPO/port/launcher/play.sh"
 check "play.sh leaves an AETHER_LIFT of the player's alone" grep -q 'z "\${AETHER_LIFT:-}" ] && export BIFROST_LIFT' "$REPO/port/launcher/play.sh"
+check "play.sh holds Ghost of Sparta at 30 fps without the Vortex hook, and sets it for every start" bash -c "grep -q 'aethergos ] && ! grep -q .rt_gos_advance_controller. build/executable' '$REPO/port/launcher/play.sh' && grep -q 'AETHER_30_ONLY=\\\$only30 ' '$REPO/port/launcher/play.sh'"
 
 t_begin "package-target"
 check "package.sh uses no positional \$1 after the target is set" bash -c "! sed -n '7,\$p' '$REPO/port/package.sh' | grep -q '\\\$1'"

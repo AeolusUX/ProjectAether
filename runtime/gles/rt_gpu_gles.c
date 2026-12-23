@@ -111,7 +111,8 @@ typedef struct {
     uint32_t addr, pitch;
     int bpp, fmt, w, h;
     int ux0, uy0, ux1, uy1;    /* area drawn or uploaded: [ux0, ux1) x [uy0, uy1) */
-    float k;                   /* stored at k times the PSP's resolution (BIFROST_RES); everything else here counts PSP pixels */
+    float k, ky;               /* stored at k times the PSP's width and ky times its height (BIFROST_RES; ky is k but at 720x405);
+                                * everything else here counts PSP pixels */
     int pw, ph;                /* stored size */
     GLuint tex, ds, fbo;
     uint64_t seq;
@@ -975,16 +976,33 @@ static void upload_rect(GLuint tex, int x, int y, int w, int h, uint32_t addr, u
 }
 
 /* A target stored larger than the PSP's: pixels go through a texture of the PSP's size, scaled on the GPU */
-volatile int bifrost_res_w = 480;  /* from the settings; BIFROST_RES overrides it. Takes effect at the next picture */
+/* from the settings; BIFROST_RES (a width, or WIDTHxHEIGHT) overrides them. Take effect at the next picture.
+ * A height of 0 keeps the PSP's shape (272 rows for each 480 columns); 720x405 sets its own, a 16:9 picture */
+volatile int bifrost_res_w = 480, bifrost_res_h = 0;
+static void res_size(int *w, int *h) {
+    static int ew = -1, eh;
+    if (ew < 0) {
+        const char *e = getenv("BIFROST_RES");
+        ew = eh = 0;
+        if (e && sscanf(e, "%dx%d", &ew, &eh) < 2) eh = 0;
+    }
+    *w = ew ? ew : bifrost_res_w;
+    *h = ew ? eh : bifrost_res_h;
+}
 static float res_k(void) {
-    static int env = -1;
-    if (env < 0) { const char *e = getenv("BIFROST_RES"); env = e ? atoi(e) : 0; }
-    int w = env ? env : bifrost_res_w;
+    int w, h;
+    res_size(&w, &h);
     return w > 480 && w <= 1920 ? (float)w / 480.0f : 1.0f;
 }
+static float res_ky(void) {
+    int w, h;
+    res_size(&w, &h);
+    const float k = res_k();
+    return k > 1.0f && h > 272 && h <= 1088 ? (float)h / 272.0f : k;
+}
 static void phys(const Target *t, int x, int y, int w, int h, int *o) {
-    o[0] = (int)lroundf((float)x * t->k); o[1] = (int)lroundf((float)y * t->k);
-    o[2] = (int)lroundf((float)(x + w) * t->k) - o[0]; o[3] = (int)lroundf((float)(y + h) * t->k) - o[1];
+    o[0] = (int)lroundf((float)x * t->k); o[1] = (int)lroundf((float)y * t->ky);
+    o[2] = (int)lroundf((float)(x + w) * t->k) - o[0]; o[3] = (int)lroundf((float)(y + h) * t->ky) - o[1];
 }
 static void scissor(const Target *t, int x, int y, int w, int h) {
     int o[4];
@@ -1030,10 +1048,10 @@ static void target_size(Target *t) {
     t->w = imax(1, imin(1024, (int)(t->pitch / (uint32_t)t->bpp)));
     uint32_t rows = t->addr >= VRAM_LO && t->addr < VRAM_HI ? (VRAM_HI - t->addr) / t->pitch : 512;
     t->h = rows > 512 ? 512 : rows < 1 ? 1 : (int)rows;
-    t->k = 1.0f;
-    if (t->bpp == 4 && t->pitch == 2048 && ((t->addr & 0x1FFFFF) == 0 || (t->addr & 0x1FFFFF) == 0x8C000) && res_k() > 1.0f) { t->k = res_k(); t->w = DISP_W; t->h = 276; }
+    t->k = t->ky = 1.0f;
+    if (t->bpp == 4 && t->pitch == 2048 && ((t->addr & 0x1FFFFF) == 0 || (t->addr & 0x1FFFFF) == 0x8C000) && res_k() > 1.0f) { t->k = res_k(); t->ky = res_ky(); t->w = DISP_W; t->h = 276; }
     t->pw = (int)lroundf((float)t->w * t->k);
-    t->ph = (int)lroundf((float)t->h * t->k);
+    t->ph = (int)lroundf((float)t->h * t->ky);
 }
 static void need_depth(Target *t);
 static int target_storage(Target *t) {
@@ -1085,7 +1103,7 @@ static void follow_resolution(void) {
         if (t->pitch != 2048 || t->bpp != 4) continue;
         o = *t;
         target_size(&o);
-        if (o.k == t->k || n_old == 16) continue;
+        if ((o.k == t->k && o.ky == t->ky) || n_old == 16) continue;
         resolve(i);
         flush();
         o = *t;

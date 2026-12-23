@@ -634,15 +634,16 @@ static int confirm_quit(void) {
  * BIFROST_SETTINGS: a text file of name=value lines, read at the start; the menu changes it.
  * AETHER_OSD (or BIFROST_OSD) =1 or 0 decides about the frame rate display whatever the file says (tests). Without a
  * settings file the game is as it was made: shadows on, the --controls buttons. */
-static int s_fps, s_shadows, s_blur, s_glow, s_smoke = 1, s_res, s_smooth, s_full, s_volume = 10, s_roll, s_hd, s_mist = 1, s_rain = -1;  /* rain: -1 until the settings or a preset decide */  /* the Low defaults */
+static int s_fps, s_shadows, s_blur, s_glow, s_smoke = 1, s_res, s_rate, s_smooth, s_full, s_volume = 10, s_roll, s_hd, s_mist = 1, s_rain = -1;  /* rain: -1 until the settings or a preset decide */  /* the Low defaults */
 enum { NBTN = 7, B_FAST = 6 };  /* Cross to R of the game, and fast forward */
 static int normal_btn(int i) { return i == B_FAST ? 7 : i; }  /* r2 */
 static int s_btn[NBTN];
-static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off", "subtle", "full" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "1024x580", "1280x725" },
+static const char *const o_onoff[] = { "off", "on" }, *const o_glow[] = { "off", "subtle", "full" }, *const o_picture[] = { "sharp", "smooth" }, *const o_screen[] = { "original", "full" }, *const o_smoke[] = { "full", "thin" }, *const o_res[] = { "480x272", "640x363", "720x405", "1024x580", "1280x725" },
+    *const o_rate[] = { "30", "60" },
     *const o_volume[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
     *const o_btn[] = { "bottom", "right", "left", "top", "l1", "r1", "l2", "r2", "l3", "r3" };
 static int g_btn_pad[10];  /* the gamepad button behind each o_btn: the face buttons are where --controls has Cross, Circle, Square, Triangle */
-enum { S_FPS, S_FILTER, S_ASPECT, S_VOLUME, S_DODGE, S_HD, S_SHADOWS, S_BLUR, S_GLOW, S_SMOKE, S_RES, S_MIST, S_RAIN, S_BUTTONS };
+enum { S_FPS, S_FILTER, S_ASPECT, S_VOLUME, S_DODGE, S_HD, S_SHADOWS, S_BLUR, S_GLOW, S_SMOKE, S_RES, S_MIST, S_RAIN, S_RATE, S_BUTTONS };
 static const struct { const char *name, *label, *about; int *value; const char *const *opt; int nopt; } k_settings[] = {
     [S_FPS] = { "show_fps", "Show FPS and game speed", "Frame rate and game speed at the top right of the screen: on or off", &s_fps, o_onoff, 2 },
     [S_FILTER] = { "picture", "Picture", "sharp, or smooth: softer pixel edges", &s_smooth, o_picture, 2 },
@@ -654,9 +655,10 @@ static const struct { const char *name, *label, *about; int *value; const char *
     [S_BLUR] = { "blur", "Blur", "The soft blur the game lays over its picture: on or off", &s_blur, o_onoff, 2 },
     [S_GLOW] = { "glow", "Atmospheric glow", "The golden glow around bright places. Subtle looks nearly like full and is faster. Off is fastest and darker", &s_glow, o_glow, 3 },
     [S_SMOKE] = { "smoke", "Smoke and dust", "thin: less of the thick smoke and dust, where they slow the game down. full: all of it", &s_smoke, o_smoke, 2 },
-    [S_RES] = { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 4 },
+    [S_RES] = { "resolution", "Resolution", "480x272: the PSP's own. Higher: smoother edges, but much slower", &s_res, o_res, 5 },
     [S_MIST] = { "sea_mist", "Sea mist and spray", "Ghost of Sparta, for tests (BIFROST_MIST_SWITCH=1): the mist and spray over the sea, on or off", &s_mist, o_onoff, 2 },
     [S_RAIN] = { "rain", "Rain", "Ghost of Sparta: the rain over the ship. The Low effects leave it out, as it slows the game: on or off", &s_rain, o_onoff, 2 },
+    [S_RATE] = { "frame_rate", "Frame rate cap", "The most frames a second: 30, or 60 where the handheld is fast enough (it falls back to 30, then 20)", &s_rate, o_rate, 2 },
 #define BTN(i, n, l) { "button_" n, l, "The button for " l ": bottom, right, left, top, l1, r1, l2, r2, l3 or r3", &s_btn[i], o_btn, 10 }
     BTN(0, "cross", "Cross"), BTN(1, "circle", "Circle"), BTN(2, "square", "Square"), BTN(3, "triangle", "Triangle"), BTN(4, "l", "L"), BTN(5, "r", "R"), BTN(B_FAST, "fast_forward", "Fast forward"),
 };
@@ -707,9 +709,20 @@ static unsigned change_effects_preset(int side) {
     if (ms) s_mist = k_effects[preset].mist;
     return (1u << S_SHADOWS) | (1u << S_BLUR) | (1u << S_GLOW) | (1u << S_SMOKE) | (1u << S_RAIN) | (ms ? 1u << S_MIST : 0);
 }
+/* AETHER_30_ONLY=vortex (play.sh, for a Ghost of Sparta program without the Vortex fix): frame_rate=60 stays at 30, as
+ * the Vortex's timeline does not move at 60 there (runtime/gamefix/rt_gamefix.c, docs/regions.md) */
+static int rate_held(void) {
+    static int held = -1;
+    if (held < 0) {
+        const char *e = getenv("AETHER_30_ONLY");
+        held = e && *e && strcmp(e, "0");
+        if (held) printf("[host] AETHER_30_ONLY=%s: the frame rate stays at 30 whatever frame_rate says\n", e);
+    }
+    return held;
+}
 static int g_btn_set;  /* the buttons come from the settings */
 static void apply_settings(void) {
-    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_fx_off, bifrost_glow_light, bifrost_smoke, bifrost_hd_on, bifrost_mist_off, bifrost_rain_off;
+    extern volatile int bifrost_shadows, bifrost_smooth, bifrost_full, bifrost_res_w, bifrost_res_h, bifrost_fps60, bifrost_fx_off, bifrost_glow_light, bifrost_smoke, bifrost_hd_on, bifrost_mist_off, bifrost_rain_off;
     void bifrost_set_volume(int percent);
     bifrost_osd_on = s_fps;
     bifrost_shadows = s_shadows;
@@ -738,7 +751,9 @@ static void apply_settings(void) {
     bifrost_mist_off = mist_switch() && !s_mist;
     bifrost_rain_off = !s_rain;
     bifrost_hd_on = s_hd;
-    bifrost_res_w = (const int[]){ 480, 640, 1024, 1280 }[s_res & 3];
+    bifrost_res_w = (const int[]){ 480, 640, 720, 1024, 1280 }[s_res % 5];
+    bifrost_res_h = (const int[]){ 0, 0, 405, 0, 0 }[s_res % 5];  /* 0: the PSP's shape */
+    bifrost_fps60 = s_rate && !rate_held();
     bifrost_full = s_full;
     bifrost_set_volume(s_volume * 10);
     g_o.no_stick_evade = !s_roll;
@@ -874,13 +889,14 @@ static void battery_text(char *o, size_t n) {
 enum { P_MAIN, P_BUTTONS, P_QUIT };
 enum { ROW_HEADING = -1, ROW_EFFECTS = -2, ROW_ACTION = -3 };
 enum {
-    M_DISPLAY, M_RES, M_ASPECT, M_FILTER, M_EFFECTS, M_HD, M_FPS,
+    M_DISPLAY, M_RES, M_RATE, M_ASPECT, M_FILTER, M_EFFECTS, M_HD, M_FPS,
     M_AUDIO, M_VOLUME, M_DODGE, M_CONTROLS,
     M_SESSION, M_RESUME, M_EXIT, M_COUNT
 };
 static const struct { const char *label; int setting; } k_main_rows[M_COUNT] = {
     [M_DISPLAY] = { "Display & Graphics", ROW_HEADING },
     [M_RES] = { "Internal Resolution", S_RES },
+    [M_RATE] = { "Frame Rate Cap", S_RATE },
     [M_ASPECT] = { "Aspect Ratio", S_ASPECT },
     [M_FILTER] = { "Image Filter", S_FILTER },
     [M_EFFECTS] = { "Visual Effects", ROW_EFFECTS },
@@ -905,7 +921,7 @@ static void menu_row(BifrostMenu *m, const char *label, const char *value, int k
 static void menu_setting_row(BifrostMenu *m, const char *label, int setting) {
     char value[24];
     const int v = *k_settings[setting].value;
-    const char *suffix = setting == S_RES && v == 0 ? " (Native)" : setting == S_VOLUME ? "%" : "";
+    const char *suffix = setting == S_RES && v == 0 ? " (Native)" : setting == S_VOLUME ? "%" : setting == S_RATE ? " FPS" : "";
     snprintf(value, sizeof(value), "%s%s", k_settings[setting].opt[v], suffix);
     value[0] = (char)SDL_toupper(value[0]);
     menu_row(m, label, value, MENU_ITEM);
@@ -935,6 +951,7 @@ static void menu_page(BifrostMenu *m, int page, int wait) {
             else if (setting == ROW_EFFECTS) menu_row(m, label, preset < 0 ? "Custom" : k_effects[preset].label, MENU_ITEM);
             else if (setting == ROW_ACTION) menu_row(m, label, i == M_RESUME ? "" : ">", MENU_ITEM);
             else if (setting == S_HD && !bifrost_hd_found) menu_row(m, label, "None", MENU_DISABLED);
+            else if (setting == S_RATE && rate_held()) menu_row(m, label, "30 FPS (no Vortex fix)", MENU_DISABLED);
             else menu_setting_row(m, label, setting);
         }
     } else if (page == P_BUTTONS) {
