@@ -30,7 +30,8 @@ OLD_GLIBC="-include /work/repo/runtime/gles/glibc-compat.h -B $O -L $O"
 mkdir -p $A/{gamedata,textures,lib,runtime,tools/bin,tools/lib,setup/recomp,setup/include,setup/include-gcc,setup/include-tcc,licenses}
 cp "/work/repo/port/launcher/$launcher" /work/pkg/
 cp /work/repo/port/launcher/play.sh /work/repo/port/ui/RussoOne-Regular.ttf $A/
-if [ "$port_id" = aethercoo ]; then cp /work/repo/port/ui/logo.png "$A/"; fi
+# the first-launch logo, with the game's name under it
+if [ "$port_id" = aethercoo ]; then cp /work/repo/port/ui/logo.png "$A/"; else cp /work/repo/port/ui/logo-gos.png "$A/logo.png"; fi
 cp /work/repo/port/launcher/{settings-default,controls,controls-knulli}.txt $A/setup/
 cp /work/repo/runtime/gles/roboto-LICENSE.txt $A/licenses/Roboto-Apache-2.0.txt
 cp /work/repo/port/setup/{setup.sh,translate.py,analyze.py,vfpu_aot.py,game.sh,executables.txt} $A/setup/
