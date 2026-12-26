@@ -45,6 +45,6 @@ check "every line of executables.txt is a game ID and a SHA-256" \
 check "Ghost of Sparta has a program listed (the hook would otherwise never go in)" grep -Eq '^UCUS98737 [0-9a-f]{64} ' "$M"
 check "translate.py leaves the hook out for a program not listed" grep -q 'KNOWN_ONLY = ("rt_gos_advance_controller("' "$REPO/port/setup/translate.py"
 check "setup.sh passes the list" grep -q -- '--executables setup/executables.txt' "$REPO/port/setup/setup.sh"
-check "package.sh ships it and counts it in CODE_VERSION" bash -c "grep -q 'game.sh,executables.txt}' '$REPO/port/package.sh' && grep -q 'translate.py,analyze.py,executables.txt,' '$REPO/port/package.sh'"
+check "package.sh ships it and counts it in CODE_VERSION" bash -c "grep -Eq '^cp .*setup/\{([^}]*,)?executables\.txt[,}]' '$REPO/port/package.sh' && grep -Eq '^cat .*setup/\{([^}]*,)?executables\.txt[,}].* >.*CODE_VERSION$' '$REPO/port/package.sh'"
 check "package.sh builds this repository's copy, after the pin check" bash -c "grep -q 'gamefix-pin.sh /work/upstream' '$REPO/port/package.sh' && grep -q '/work/repo/runtime/gamefix/rt_gamefix.c' '$REPO/port/package.sh' && ! grep -q '/work/upstream/runtime/rt_gamefix.c' '$REPO/port/package.sh'"
 t_end

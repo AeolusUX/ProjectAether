@@ -178,6 +178,10 @@ if grep -qax 'rockchip,rk3326-r36s-linux' <(tr '\0' '\n' </proc/device-tree/comp
   fi
 fi
 [ -z "$stop_status" ] || exit "$stop_status"
+# The bundled SDL3 uses ALSA for muOS audio when the firmware requests PipeWire.
+case "${CFW_NAME,,}:${SDL_AUDIO_DRIVER:-${SDL_AUDIODRIVER:-}}" in
+  muos:|muos:pipewire) export SDL_AUDIO_DRIVER=alsa ;;
+esac
 # The launcher's own: the tested threads and timing, the settings file, whether 60 fps is allowed, the texture pack it chose (AETHER_HD too,
 # which the game reads first, so that one left in the environment cannot point it elsewhere) and the game's
 # identity above. The player's choices are in settings.txt; AETHER_OSD or BIFROST_OSD and AETHER_LIFT or
