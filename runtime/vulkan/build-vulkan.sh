@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?output directory}
 cc=${CC:-aarch64-linux-gnu-gcc}
 mkdir -p "$out"/{obj,vk}
-for name in ge_hw.vert ge_direct.frag; do
+for name in ge_hw.vert ge_direct.frag subtle_glow.frag; do
     stem=${name%.*}
     glslangValidator -V --target-env vulkan1.0 -Os "$here/$name" -o "$out/obj/$stem.spv"
     spirv-val --target-env vulkan1.0 "$out/obj/$stem.spv"

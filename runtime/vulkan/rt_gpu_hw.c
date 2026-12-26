@@ -95,6 +95,7 @@ int rt_gpu_option(int argc, char **argv, int *i) {
 #include "gpu_shaders.h"
 #include "ge_hw_spirv.h"
 #include "ge_direct_spirv.h"
+#include "subtle_glow_spirv.h"
 
 #define DISP_W 480
 #define DISP_H 272
@@ -122,6 +123,8 @@ typedef struct {
     uint32_t version;          /* changes with every write (snapshot validity) */
     uint64_t drawn_frame;      /* frame of the latest GPU draw */
     uint64_t mem_hash;         /* display area of PSP memory when last uploaded */
+    int8_t stencil_count;      /* -1 when arbitrary values are possible */
+    uint8_t stencil_values[7]; /* possible nonzero values, including earlier frames */
     int stencil_dirty;         /* stencil written since its values were last copied into the alpha channel */
     int want_s;                /* scale to change to after the frame (0: none) */
 } Target;
@@ -137,10 +140,11 @@ typedef struct { uint32_t mode[4]; float env[4], fogcol[4], fixa[4], zrange[4], 
 typedef struct { float src[4], size[4]; uint32_t mode[4]; float p0[4], p1[4]; } PostU;
 enum { P_COPY, P_BOX, P_FXAA, P_CAS, P_PRESENT };
 
-enum { CMD_DRAW, CMD_COPY, CMD_UPLOAD, CMD_BLIT, CMD_UNRESOLVE };
+enum { CMD_DRAW, CMD_COPY, CMD_UPLOAD, CMD_BLIT, CMD_UNRESOLVE, CMD_GLOW };
 typedef struct {
     int kind, target, pipe;
     bool indexed;
+    uint8_t fold, discard;  /* attachment masks on pass starts */
     int src_target;                /* copy, blit: the target whose colour texture is read, or -1 */
     int resolve;                   /* first draw of a pass (multisampling): resolve when the pass ends */
     SDL_GPUSampler *sampler;
@@ -150,7 +154,7 @@ typedef struct {
     SDL_GPUTexture *dst;           /* copy, upload, blit: destination */
     int sx, sy, sw, sh, dx, dy, w, h;  /* copy, upload, blit: rectangles in texels */
     SDL_GPUFilter filter;          /* blit */
-    uint32_t first, count, offset; /* draw: vertices; upload: staged bytes */
+    uint32_t first, count, offset; /* offset: upload byte offset or indexed draw base vertex */
     int stencil, stencil_ref;
     FragU fu;
 } Cmd;
@@ -375,12 +379,34 @@ static int drop_device(void) {
     return 0;
 }
 
+static bool init_glow(void);
+static bool g_subtle;
 static unsigned g_effect_mask;
 static uint64_t g_blur_draws_removed, g_glow_draws_removed;
 
 int rt_gpu_reduce_effect(unsigned effect) { return (g_effect_mask & effect) != 0; }
 
+static bool g_sparse_stencil, g_idx16, g_use16, g_index_overflow;
+static unsigned long long g_sparse_resolves, g_quads_saved, g_i16_bytes, g_i16_fallback;
+static bool g_fold, g_discard, g_copy_probe;
+static unsigned long long g_clear_candidates, g_folded, g_depth_discards, g_stencil_discards;
+static unsigned long long g_copy_bytes, g_aligned_bytes, g_split_bytes;
+
+static bool vk_enabled(const char *name) {
+    const char *v = getenv(name);
+    return v && !strcmp(v, "1");
+}
+
 int rt_gpu_init(void *window, const char *driver) {
+    g_sparse_stencil = vk_enabled("GOW_VK_SPARSE_STENCIL");
+    g_idx16 = vk_enabled("GOW_VK_IDX16");
+    g_sparse_resolves = g_quads_saved = g_i16_bytes = g_i16_fallback = 0;
+    g_use16 = g_index_overflow = false;
+    g_fold = vk_enabled("GOW_VK_CLEAR_LOAD");
+    g_discard = vk_enabled("GOW_VK_DS_DISCARD");
+    g_copy_probe = vk_enabled("GOW_VK_COPY_PROBE");
+    g_clear_candidates = g_folded = g_depth_discards = g_stencil_discards = 0;
+    g_copy_bytes = g_aligned_bytes = g_split_bytes = 0;
     const char *effects = getenv("GOW_VK_EFFECT_MASK");
     if (effects) {
         char *end;
@@ -479,6 +505,13 @@ int rt_gpu_init(void *window, const char *driver) {
         if (!SDL_ClaimWindowForGPUDevice(g_dev, g_win)) { fprintf(stderr, "[gpu] claim window: %s\n", SDL_GetError()); return drop_device(); }
         setup_swapchain();
     }
+    g_subtle = vk_enabled("GOW_VK_SUBTLE_GLOW") && !(g_effect_mask & GPU_NO_GLOW) &&
+               use == SDL_GPU_SHADERFORMAT_SPIRV && g_scale == 1 && g_samples == 1;
+    if (g_subtle && !init_glow()) {
+        fprintf(stderr, "[gpu] subtle glow unavailable, keeping original passes: %s\n", SDL_GetError());
+        g_subtle = false;
+    }
+    if (g_subtle) puts("[gpu] experimental two-pass glow enabled");
     pack_index();
     printf("[gpu] SDL GPU device: %s, %s shaders%s\n", SDL_GetGPUDeviceDriver(g_dev),
            use == SDL_GPU_SHADERFORMAT_SPIRV ? "SPIR-V" : "DXIL", window ? "" : " (headless)");
@@ -810,6 +843,28 @@ static void record_quad(int ti, int x0, int y0, int x1, int y1, uint32_t rgba, u
     }
 }
 
+/* Newly allocated stencil starts at zero. Retain a superset across clears,
+ * partial draws and submissions. Masked writes and arithmetic can create
+ * unknown values, so switch that target permanently to the bitwise path. */
+static void note_stencil_write(Target *t, const GpuDraw *d, int ref) {
+    if (!d->clear_stencil && (!d->stest || !(d->sfail || d->zfail || d->zpass) ||
+                             !(~d->skeep & 255))) return;
+    t->stencil_dirty = 1;
+    if (!g_sparse_stencil || t->stencil_count < 0) return;
+    if ((d->skeep & 255) || (!d->clear_stencil &&
+        (d->sfail > 2 || d->zfail > 2 || d->zpass > 2))) {
+        t->stencil_count = -1;
+        return;
+    }
+    if (!d->clear_stencil && d->sfail != 2 && d->zfail != 2 && d->zpass != 2) return;
+    uint8_t value = (uint8_t)ref;
+    if (!value) return;
+    for (int i = 0; i < t->stencil_count; ++i)
+        if (t->stencil_values[i] == value) return;
+    if (t->stencil_count == 7) t->stencil_count = -1;
+    else t->stencil_values[t->stencil_count++] = value;
+}
+
 /* The PSP keeps the stencil in the alpha channel of the colour buffer, the GPU in the
  * depth-stencil buffer. Before a target is read (as a texture, or back into memory) its alpha
  * gets the stencil values: it is zeroed, then each stencil bit adds its value where the stencil
@@ -821,7 +876,18 @@ static void record_resolve(int ti) {
     if (t->ux1 <= t->ux0 || t->uy1 <= t->uy0) return;
     uint64_t base = 1ull << 16 | 8ull << 12;  /* depth test always, alpha written only */
     record_quad(ti, t->ux0, t->uy0, t->ux1, t->uy1, 0, base, 0, 0);
-    for (int b = 0; b < 8; b++) {
+    if (g_sparse_stencil && t->stencil_count >= 0) {
+        /* EQUAL with a full read mask, KEEP on every outcome. Write alpha
+         * directly, since distinct reference values cover disjoint pixels. */
+        const uint64_t equal = 1 | (2u << 1) | (255u << 13);
+        for (int j = 0; j < t->stencil_count; ++j) {
+            uint32_t value = t->stencil_values[j];
+            record_quad(ti, t->ux0, t->uy0, t->ux1, t->uy1, value << 24,
+                        base | (equal << 20), 1, (int)value);
+        }
+        ++g_sparse_resolves;
+        g_quads_saved += 8 - t->stencil_count;
+    } else for (int b = 0; b < 8; b++) {
         uint64_t skey = 1 | 3u << 1 | (uint64_t)(1u << b) << 13;  /* stencil & bit != 0, keep, no writes */
         record_quad(ti, t->ux0, t->uy0, t->ux1, t->uy1, (uint32_t)(1u << b) << 24, base | 1ull << 49 | skey << 20, 1, 0);
     }
@@ -1490,11 +1556,24 @@ static void append_hw(const GpuDraw *d, Target *t, int ox, int oy, SDL_Rect sc,
         for (uint32_t i = 0; i < vertices; ++i) out[i].id = (float)g_last_hwblock;
     }
     grow((void **)&g_hwindices, &g_hwicap, g_nhwindices + n, sizeof(uint32_t));
-    for (uint32_t i = 0; i < n; ++i) g_hwindices[g_nhwindices + i] = (uint32_t)g_nhwverts + indices[i];
+    /* The last command owns the entire merged draw, including fast joins.
+     * Keep the original stream for a whole-submit fallback on overflow. */
+    if (g_idx16 && !g_index_overflow) {
+        uint32_t base = g_cmds[g_ncmds - 1].offset;
+        uint32_t max_local = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t value = (uint32_t)g_nhwverts + indices[i];
+            g_hwindices[g_nhwindices + i] = value;
+            if (value - base > max_local) max_local = value - base;
+        }
+        if (base > INT32_MAX || max_local >= UINT16_MAX) g_index_overflow = true;
+    } else {
+        for (uint32_t i = 0; i < n; ++i) g_hwindices[g_nhwindices + i] = (uint32_t)g_nhwverts + indices[i];
+    }
     g_nhwverts += vertices;
     g_nhwindices += n;
     if (sc.w && sc.h) mark_written(t, sc.x, sc.y, sc.x + sc.w, sc.y + sc.h);
-    if (d->stest && ((d->sfail || d->zfail || d->zpass) && (~d->skeep & 0xFF))) t->stencil_dirty = 1;
+    note_stencil_write(t, d, d->sref);
     t->drawn_frame = g_frame;
     t->fmt = (int)d->fb_fmt;
     g_st.draws++;
@@ -1503,6 +1582,8 @@ static void append_hw(const GpuDraw *d, Target *t, int ox, int oy, SDL_Rect sc,
     g_hwvertices += vertices;
     g_hwindex_count += n;
 }
+
+#include "subtle_glow.h"
 
 /* Follow the PSP framebuffer feedback sequence used by the GLES classifier.
  * Keep the blur's scratch writes. The glow stage can omit its intermediate
@@ -1523,7 +1604,8 @@ static int skip_post_effect(const GpuDraw *draw) {
         ++g_blur_draws_removed;
         return 1;
     }
-    if (stage == GPU_NO_GLOW && rt_gpu_reduce_effect(GPU_NO_GLOW)) {
+    if (stage == GPU_NO_GLOW && (rt_gpu_reduce_effect(GPU_NO_GLOW) ||
+        (g_subtle && replace_glow(draw, to_display, from_display)))) {
         ++g_glow_draws_removed;
         return 1;
     }
@@ -1534,7 +1616,7 @@ static void record_draw(const GpuDraw *d, const GpuVertex *v, uint32_t n, int cu
                         const float *parameters, uint32_t vectors, const GpuHwSrc *source,
                         uint32_t vertices, const uint32_t *indices) {
     if (!g_dev || !n) return;
-    if ((g_effect_mask & (GPU_NO_BLUR | GPU_NO_GLOW)) && skip_post_effect(d)) return;
+    if ((g_subtle || (g_effect_mask & (GPU_NO_BLUR | GPU_NO_GLOW))) && skip_post_effect(d)) return;
     const bool hardware = source != NULL;
     int bpp = d->fb_fmt == 3 ? 4 : 2, ox, oy;
     uint32_t pitch = (d->fb_stride ? d->fb_stride : 512) * (uint32_t)bpp;
@@ -1640,6 +1722,7 @@ static void record_draw(const GpuDraw *d, const GpuVertex *v, uint32_t n, int cu
     c->target = ti;
     c->pipe = pipeline(key);
     c->indexed = hardware;
+    if (hardware && g_idx16) c->offset = (uint32_t)g_nhwverts;
     c->blend_const = bc;
     c->stencil = skey != 0;
     c->stencil_ref = sref;
@@ -1722,7 +1805,7 @@ static void record_draw(const GpuDraw *d, const GpuVertex *v, uint32_t n, int cu
     g_nverts += n;
     int wx0 = imax(x1, (int)bx0), wy0 = imax(y1, (int)by0), wx1 = imin(x2 + 1, (int)bx1 + 1), wy1 = imin(y2 + 1, (int)by1 + 1);
     if (sc.w && sc.h) mark_written(t, wx0, wy0, wx1, wy1);
-    if (skey && (d->clear_stencil || ((d->sfail || d->zfail || d->zpass) && (~d->skeep & 0xFF)))) t->stencil_dirty = 1;
+    if (skey) note_stencil_write(t, d, sref);
     t->drawn_frame = g_frame;
     t->fmt = (int)d->fb_fmt;
     g_st.draws++;
@@ -1826,13 +1909,30 @@ static void upload_frame(SDL_GPUCommandBuffer *cmd) {
     const uint32_t direct_bytes = (uint32_t)(direct_verts_unmap() * sizeof(GpuHwVertex));
     const uint32_t all_hw_vertex_bytes = (uint32_t)(g_nhwverts * sizeof(GpuHwVertex));
     uint32_t hw_vertex_bytes = all_hw_vertex_bytes - direct_bytes;  /* the part staged in g_tbuf */
+    g_use16 = g_idx16 && g_nhwindices && !g_index_overflow;
     uint32_t hw_index_bytes = (uint32_t)(g_nhwindices * sizeof(uint32_t));
+    if (g_use16) {
+        /* Preserve four-byte alignment for the copy and the following parameters. */
+        uint32_t packed = ((uint32_t)g_nhwindices * 2u + 3u) & ~3u;
+        g_i16_bytes += hw_index_bytes - packed;
+        hw_index_bytes = packed;
+    } else if (g_idx16 && g_nhwindices) ++g_i16_fallback;
     uint32_t hw_param_bytes = (uint32_t)(g_nhwparams * sizeof(float));
     uint32_t hw_index_offset = vbytes + hw_vertex_bytes;
     uint32_t hw_param_offset = hw_index_offset + hw_index_bytes;
     g_voff = (uint32_t)((hw_param_offset + hw_param_bytes + 511) & ~511u);
     uint32_t total = g_voff + (uint32_t)g_upsize;
     if (!total && !direct_bytes) return;
+    /* Whole logical buffers only. A spill writes the tail separately and
+     * rules out redirecting either half to one contiguous source. */
+    if (g_copy_probe) {
+        g_copy_bytes += (uint64_t)vbytes + all_hw_vertex_bytes + hw_index_bytes + hw_param_bytes;
+        g_aligned_bytes += vbytes;
+        if (direct_bytes && hw_vertex_bytes) g_split_bytes += all_hw_vertex_bytes;
+        else if (direct_bytes || !(vbytes & 255)) g_aligned_bytes += all_hw_vertex_bytes;
+        if (!(hw_index_offset & 255)) g_aligned_bytes += hw_index_bytes;
+        if (!(hw_param_offset & 255)) g_aligned_bytes += hw_param_bytes;
+    }
     if (total && total > g_tbuf_size) {
         if (g_tbuf) SDL_ReleaseGPUTransferBuffer(g_dev, g_tbuf);
         g_tbuf_size = total + total / 2;
@@ -1861,7 +1961,16 @@ static void upload_frame(SDL_GPUCommandBuffer *cmd) {
         if (vbytes) memcpy(p, g_verts, vbytes);
         if (hw_vertex_bytes) memcpy(p + vbytes, g_hwverts, hw_vertex_bytes);
         if (all_hw_vertex_bytes) {
-            memcpy(p + hw_index_offset, g_hwindices, hw_index_bytes);
+            if (g_use16) {
+                uint16_t *out = (uint16_t *)(p + hw_index_offset);
+                for (size_t k = 0; k < g_ncmds; ++k) {
+                    const Cmd *c = &g_cmds[k];
+                    if (c->kind != CMD_DRAW || !c->indexed) continue;
+                    for (uint32_t j = c->first; j < c->first + c->count; ++j)
+                        out[j] = (uint16_t)(g_hwindices[j] - c->offset);
+                }
+                if (g_nhwindices & 1) out[g_nhwindices] = 0;
+            } else memcpy(p + hw_index_offset, g_hwindices, hw_index_bytes);
             memcpy(p + hw_param_offset, g_hwparams, hw_param_bytes);
         }
         if (g_upsize) memcpy(p + g_voff, g_upbytes, g_upsize);
@@ -1910,6 +2019,7 @@ static void upload_frame(SDL_GPUCommandBuffer *cmd) {
 /* commands other than draws run between render passes, in order: copies (snapshots, transfers),
  * uploads into targets, blits (scaled copies) and unresolves */
 static void run_other(SDL_GPUCommandBuffer *cmd, const Cmd *c) {
+    if (c->kind == CMD_GLOW) { run_glow(cmd, c); return; }
     if (c->kind == CMD_UNRESOLVE) {
         const Target *t = &g_targets[c->target];
         int s = t->s;
@@ -2002,8 +2112,11 @@ typedef struct {
     FragU fu;
 } DrawState;
 
+#include "pass_plan.h"
+
 static void render_frame(SDL_GPUCommandBuffer *cmd) {
     plan_resolves();
+    if (g_samples == 1 && (g_fold || g_discard)) plan_passes();
     if (g_state_filter < 0) {
         const char *e = getenv("GOW_VK_STATE_FILTER");
         g_state_filter = e && !strcmp(e, "1");
@@ -2048,6 +2161,24 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
             di.stencil_store_op = SDL_GPU_STOREOP_STORE;
             di.clear_depth = 0.0f;
             di.clear_stencil = 0;
+            if (c->fold & PASS_COLOR) {
+                const uint8_t *rgba = g_verts[c->first].c0;
+                ci.load_op = SDL_GPU_LOADOP_CLEAR;
+                ci.clear_color = (SDL_FColor){rgba[0]/255.f, rgba[1]/255.f, rgba[2]/255.f, rgba[3]/255.f};
+            }
+            if (c->fold & PASS_DEPTH) di.load_op = SDL_GPU_LOADOP_CLEAR; /* proven zero */
+            if (c->fold & PASS_STENCIL) {
+                di.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+                di.clear_stencil = (Uint8)c->stencil_ref;
+            }
+            if (c->discard & PASS_DEPTH) {
+                di.store_op = SDL_GPU_STOREOP_DONT_CARE;
+                ++g_depth_discards;
+            }
+            if (c->discard & PASS_STENCIL) {
+                di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+                ++g_stencil_discards;
+            }
             t->ds_init = 1;
             pass = SDL_BeginGPURenderPass(cmd, &ci, 1, &di);
             SDL_GPUViewport vp = { 0, 0, (float)(t->w * s), (float)(t->h * s), 0.0f, 1.0f };
@@ -2059,6 +2190,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
             cur_indexed = -1;
             ds.valid = 0;
             g_st.passes++;
+            if (c->fold) { ++g_folded; continue; }
         }
         if (c->pipe != cur_pipe) {
             SDL_BindGPUGraphicsPipeline(pass, g_pipes[c->pipe].p);
@@ -2069,7 +2201,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
             SDL_BindGPUVertexBuffers(pass, 0, &vertex, 1);
             if (c->indexed) {
                 SDL_GPUBufferBinding index = { g_hw_ibuf, 0 };
-                SDL_BindGPUIndexBuffer(pass, &index, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+                SDL_BindGPUIndexBuffer(pass, &index, g_use16 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT);
                 SDL_BindGPUVertexStorageBuffers(pass, 0, &g_hw_pbuf, 1);
             }
             cur_indexed = c->indexed;
@@ -2110,7 +2242,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
             } else g_sf_skipped_uniforms++;
             ds.valid = 1;
         }
-        if (c->indexed) SDL_DrawGPUIndexedPrimitives(pass, c->count, 1, c->first, 0, 0);
+        if (c->indexed) SDL_DrawGPUIndexedPrimitives(pass, c->count, 1, c->first, g_use16 ? (Sint32)c->offset : 0, 0);
         else SDL_DrawGPUPrimitives(pass, c->count, 1, c->first, 0);
     }
     if (pass) SDL_EndGPURenderPass(pass);
@@ -2119,6 +2251,7 @@ static void render_frame(SDL_GPUCommandBuffer *cmd) {
 static void reset_recorded(void) {
     g_nverts = 0;
     g_nhwverts = g_nhwindices = g_nhwparams = 0;
+    g_index_overflow = false;
     g_hwv_direct = 0;
     g_hwv_spill = 0;
     g_last_hwblock = g_last_hwsize = 0;
@@ -2789,6 +2922,17 @@ static void report_impl(void) {
     if (g_direct_verts > 0)
         printf("[gpu] direct vertices: %llu decoded into the upload buffer, %llu submits overflowed it (buffer %llu vertices)\n",
                (unsigned long long)g_hwv_direct_total, (unsigned long long)g_hwv_spills, (unsigned long long)g_hwv_cap);
+    if (g_subtle) printf("[gpu] subtle glow composites=%llu\n", glow_composites);
+    if (g_sparse_stencil)
+        printf("[gpu] sparse stencil resolves=%llu quads avoided=%llu\n", g_sparse_resolves, g_quads_saved);
+    if (g_idx16)
+        printf("[gpu] index upload bytes avoided=%llu wide fallbacks=%llu\n", g_i16_bytes, g_i16_fallback);
+    if (g_fold || g_discard)
+        printf("[gpu] clear starts=%llu folded=%llu depth discards=%llu stencil discards=%llu\n",
+               g_clear_candidates, g_folded, g_depth_discards, g_stencil_discards);
+    if (g_copy_probe)
+        printf("[gpu] geometry upload bytes=%llu aligned single-write=%llu split vertex=%llu\n",
+               g_copy_bytes, g_aligned_bytes, g_split_bytes);
     if (g_state_filter > 0)
         printf("[gpu] state filter: %llu fragment uniform pushes and %llu scissor, blend or stencil calls skipped\n",
                (unsigned long long)g_sf_skipped_uniforms, (unsigned long long)g_sf_skipped_state);
@@ -2829,6 +2973,7 @@ static void shutdown_impl(void) {
     g_nsamps = g_nsnaps = g_ntargets = g_nrelease = g_npipes = g_nppipes = 0;
     if (g_rb) SDL_ReleaseGPUTexture(g_dev, g_rb);
     for (int i = 0; i < 2; i++) if (g_post[i]) SDL_ReleaseGPUTexture(g_dev, g_post[i]);
+    release_glow();
     SDL_ReleaseGPUSampler(g_dev, g_point);
     SDL_ReleaseGPUSampler(g_dev, g_linear);
     SDL_ReleaseGPUTexture(g_dev, g_white);

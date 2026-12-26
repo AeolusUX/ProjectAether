@@ -68,6 +68,8 @@ if sudo -n awk 'NR>1 && $4=="y" {found=1} END {exit !found}' /sys/kernel/debug/d
 {
     echo '[inputs]'
     echo "audio_driver=$SDL_AUDIO_DRIVER"
+    echo "vk_sparse_stencil=${GOW_VK_SPARSE_STENCIL:-0} vk_idx16=${GOW_VK_IDX16:-0} vk_subtle_glow=${GOW_VK_SUBTLE_GLOW:-0}"
+    echo "vk_clear_load=${GOW_VK_CLEAR_LOAD:-0} vk_ds_discard=${GOW_VK_DS_DISCARD:-0} vk_copy_probe=${GOW_VK_COPY_PROBE:-0}"
     echo "vk_effect_mask=${GOW_VK_EFFECT_MASK:-0}"
     echo "vk_flip_vblanks=${GOW_VK_FLIP_VBLANKS:-1}"
     echo "vk_ge_thread=${GOW_VK_GE_THREAD:-0} vk_direct_verts=${GOW_VK_DIRECT_VERTS:-0} vk_state_filter=${GOW_VK_STATE_FILTER:-0}"

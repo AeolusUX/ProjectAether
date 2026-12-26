@@ -165,3 +165,47 @@ Silent 480×272 replay of UCUS98653, 1,260 frames, Mali-G31 g29p1 on dArkOS. Tim
 The cache and grouping trials each use a separate same-binary pair. The first saved GE time without a clear FPS gain. In the second, grouping avoided 2,437,319 hardware submissions before command merging across the route. Fight FPS rose 11.3%. The full rebuild recompiled all 22 runtime objects and regenerated both shader headers. The two GLES cases used the same development binary with local changes outside this branch. In 40.0–41.5 s they reached 18.39 and 18.43 FPS respectively, but automatic pacing advanced game time at 97.7% versus 61.3% fixed. That short interval illustrates why FPS alone can mislead.
 
 The verification pass checked 3,985,765 predicted merges and 3,659,463 parameter hits with no mismatch. This checks the caches, not primitive grouping. The grouped and single attack tutorial captures differed by 6.57/255 mean absolute RGB at frame 1240, with 157 ms of guest-time skew. Pixel parity remains open. Test fixed guest-state captures, strip and fan boundaries and longer fights before enabling these switches by default. Vulkan still averages 35 passes and 24 snapshots per fight frame. Profile same-target feedback, off-screen attachment loads and CPU/GPU overlap next. No claim of sustained 30 FPS or audio parity.
+
+## Vulkan attachment and upload experiments
+
+All switches default off and accept 1 to enable. Use the same binary for both sides.
+
+| Variable | Behavior |
+| --- | --- |
+| `GOW_VK_CLEAR_LOAD` | Fold a proven full-target first draw into SDL load clears. Accept only uniform zero-Z rectangular clears covering the target, including contiguous vertical strips. Preserve all untouched aspects. |
+| `GOW_VK_DS_DISCARD` | Omit a depth or stencil store only when the next pass on that same target starts with a proven overwrite of that aspect in this submission. Independent of folding. |
+| `GOW_VK_COPY_PROBE` | Count geometry upload bytes, the subset in single writes with 256-byte aligned source offsets, and the subset in split vertex uploads. This does not eliminate copies. |
+
+The pass planner skips MSAA. It rejects partial colour writes, depth-range tests, textured or indexed clears, gaps, partial scissors and masked stencil writes. It relies on non-draw commands touching colour only. Revisit this invariant if depth copies or external depth reads are added. Keep the last depth and stencil stores across submission boundaries.
+
+The supplied NextOS V8 1.0.1 direct-buffer library appears to add vertex, index and storage usage to transfer buffers and substitute source buffers plus offsets on subsequent binds. Its copy path checks for a single region, destination offset zero and a 256-byte aligned source offset. These are observations from the supplied binary, not Vulkan requirements or evidence the path was active. No external shim is required here. Aether can upload a direct vertex prefix and a staged tail. Substituting only the prefix loses data. An eventual implementation must own the upload buffer lifetime through GPU completion, handle SDL cycling, descriptor ranges, host coherency and device alignment, and fall back for split writes. Count candidates before considering a private SDL change.
+
+After building, run the host test from this directory with a Linux host C compiler and the generated shader headers from the build.
+
+```sh
+cc -O2 -UNDEBUG -ffunction-sections -fdata-sections -DGOW_HAVE_SDL \
+  -I"$OUT/obj" -I"$UPSTREAM/runtime" -I"$GUEST_HEADERS" -I"$SDL_INCLUDE" \
+  test_pass_plan.c -Wl,--gc-sections -lm -o "$OUT/pass-test"
+"$OUT/pass-test"
+```
+
+On a verified Vulkan handheld, first check counters and compare aligned captures with each switch alone. Inspect shadows, transitions and HUD alpha. Skip timing a switch with zero hits. Use normal pacing, ALSA (`AETHER_TEST_AUDIO_DRIVER=alsa`), identical effects and an A/B/B/A sequence with cooldown. Compare game speed, cadence residency, p95/p99 host frame times, audio underruns and GPU wait. Keep diagnostic counters consistent across both arms. No device validation yet.
+
+## GLES ideas in the Vulkan overlay
+
+These three experiments are independent, default off and untested. Rebuild with
+`build-vulkan.sh` to generate the new fragment shader header. The previous binary
+does not contain these switches. The test launcher records requested values.
+
+| Switch set to 1 | Behavior | Later checks |
+| --- | --- | --- |
+| `GOW_VK_SPARSE_STENCIL` | After zeroing alpha, write it once per known nonzero stencil value. Track a conservative set across submissions. Masked writes, arithmetic or more than seven distinct values select the original eight bit tests. | Compare alpha readbacks, shadows and captures. Check the resolve and avoided quad counts. |
+| `GOW_VK_IDX16` | Rebase indices to each merged draw and pack during upload. A large local range falls back to the original 32-bit stream for the entire submission. The vertex and parameter layouts are unchanged. | Check strip joins, direct vertex spills, mid-frame submissions and wide fallback. Compare upload time and bytes saved against packing cost. |
+| `GOW_VK_SUBTLE_GLOW` | At 1x without MSAA, approximate the PSP glow chain with a 120x68 downsample and a softened additive composite preserving destination alpha. Effect mask bit 8 still forces glow off. | Look for missing effects, differences at screen edges, cutscenes and scene changes. Check composite counts against expected glow frames. |
+
+The glow classifier follows framebuffer addresses and the fixed blend factors from
+the GLES implementation. It begins skipping intermediate draws before the final
+composite is known. A different address chain or a later read of a skipped scratch
+target could produce an incorrect picture. Keep this approximation experimental.
+It adds two colour-only passes per recognized composite. An exact pixel match is
+expected from the index and stencil experiments, while glow needs visual review.
